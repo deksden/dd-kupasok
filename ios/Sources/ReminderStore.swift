@@ -9,12 +9,13 @@ final class ReminderStore {
     }
 
     enum Failure: LocalizedError {
-        case listUnavailable, readFailed
+        case listUnavailable, readFailed, titleChanged
 
         var errorDescription: String? {
             switch self {
             case .listUnavailable: "Список «Купить» больше недоступен. Выберите его снова."
             case .readFailed: "Не удалось прочитать список «Купить»."
+            case .titleChanged: "Покупку уже изменили. Откройте её заново."
             }
         }
     }
@@ -86,7 +87,19 @@ final class ReminderStore {
         let reminder = try reminder(item.id, listID: listID)
         reminder.isCompleted = completed
         try store.save(reminder, commit: true)
-        return ShoppingReminder(id: reminder.calendarItemIdentifier, title: reminder.title ?? item.title,
+        return snapshot(reminder)
+    }
+
+    func rename(_ item: ShoppingReminder, to title: String, listID: String) throws -> ShoppingReminder {
+        let reminder = try reminder(item.id, listID: listID)
+        guard reminder.title == item.title else { throw Failure.titleChanged }
+        reminder.title = title
+        try store.save(reminder, commit: true)
+        return snapshot(reminder)
+    }
+
+    private func snapshot(_ reminder: EKReminder) -> ShoppingReminder {
+        ShoppingReminder(id: reminder.calendarItemIdentifier, title: reminder.title ?? "",
                                 notes: reminder.notes, completed: reminder.isCompleted,
                                 completionDate: reminder.completionDate, creationDate: reminder.creationDate)
     }

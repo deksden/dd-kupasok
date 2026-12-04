@@ -1,5 +1,6 @@
 import EventKit
 import Foundation
+import Network
 import Observation
 
 @MainActor
@@ -20,16 +21,17 @@ final class ShoppingModel {
     private(set) var authorization: EKAuthorizationStatus = .notDetermined
     private(set) var listID: String?
     private(set) var catalog: MobileAPI.Catalog?
-    private(set) var labels: [String: MobileAPI.Label] = [:]
+    private var labels: [String: MobileAPI.Label] = [:]
     private(set) var connected = false
     private(set) var connecting = false
     private(set) var serverProblem: String?
     private var marks: [String: Mark] = [:]
+    private var placements: [String: ShoppingPlacement] = [:]
     var error: String?
     var showBought: Bool {
         didSet {
             defaults.set(showBought, forKey: "showBought")
-            if showBought { updateLabels() }
+            updateLabels()
         }
     }
 
@@ -59,11 +61,15 @@ final class ShoppingModel {
            let saved = try? JSONDecoder().decode([String: Mark].self, from: data) {
             marks = saved
         }
+        if let data = defaults.data(forKey: "placements"),
+           let saved = try? JSONDecoder().decode([String: ShoppingPlacement].self, from: data) {
+            placements = saved
+        }
     }
 
     var active: [ShoppingReminder] {
         reminders.filter { !$0.completed }.sorted {
-            ($0.creationDate ?? .distantPast, $0.id) < ($1.creationDate ?? .distantPast, $1.id)
+            (addedDate($0), $0.id) < (addedDate($1), $1.id)
         }
     }
 
@@ -72,12 +78,50 @@ final class ShoppingModel {
             let left = marks[$0.id]?.sequence ?? 0
             let right = marks[$1.id]?.sequence ?? 0
             return ($0.completionDate ?? .distantPast, left, $0.id)
-                < ($1.completionDate ?? .distantPast, right, $1.id)
+                > ($1.completionDate ?? .distantPast, right, $1.id)
         }
+    }
+
+    var visiblePurchases: [ShoppingReminder] { active + (showBought ? bought : []) }
+
+    func groupID(for item: ShoppingReminder) -> String {
+        let placement = placement(for: item)
+        if let placement, placement.awaitingLabel { return placement.groupID }
+        return labels[item.title]?.groupID ?? placement?.groupID ?? ShoppingPlacement.unknownGroupID
+    }
+
+    func displayLabel(for item: ShoppingReminder) -> MobileAPI.Label? {
+        placement(for: item)?.awaitingLabel == true ? nil : labels[item.title]
+    }
+
+    private func placement(for item: ShoppingReminder) -> ShoppingPlacement? {
+        guard let placement = placements[item.id], placement.raw == item.title else { return nil }
+        return placement
+    }
+
+    private func addedDate(_ item: ShoppingReminder) -> Date {
+        placement(for: item)?.joinedGroupAt ?? item.creationDate ?? .distantPast
     }
 
     func watch() async {
         for await _ in store.changes() { await reload() }
+    }
+
+    func watchConnectivity() async {
+        let monitor = NWPathMonitor()
+        let (updates, continuation) = AsyncStream.makeStream(of: Bool.self, bufferingPolicy: .bufferingNewest(1))
+        monitor.pathUpdateHandler = { @Sendable path in continuation.yield(path.status == .satisfied) }
+        continuation.onTermination = { _ in monitor.cancel() }
+        monitor.start(queue: DispatchQueue(label: "kupasok.connectivity"))
+        var online: Bool?
+        for await connected in updates {
+            if online == false, connected { updateLabels() }
+            online = connected
+        }
+    }
+
+    func pauseLabels() {
+        labelTask?.cancel()
     }
 
     func requestAccess() async {
@@ -104,6 +148,12 @@ final class ShoppingModel {
             let values = try await store.read(listID: listID)
             guard current == readVersion, self.listID == listID else { return }
             reminders = values
+            let currentTitles = Dictionary(values.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+            let currentPlacements = placements.filter { id, placement in currentTitles[id] == placement.raw }
+            if currentPlacements != placements {
+                placements = currentPlacements
+                savePlacements()
+            }
             marks = marks.filter { id, mark in
                 values.contains { $0.id == id && $0.completed && $0.completionDate == mark.completion }
             }
@@ -120,7 +170,9 @@ final class ShoppingModel {
             reminders = []
             labels = [:]
             marks = [:]
+            placements = [:]
             saveMarks()
+            savePlacements()
             defaults.removeObject(forKey: "labels")
         }
         listID = id
@@ -158,13 +210,38 @@ final class ShoppingModel {
         }
     }
 
+    func rename(_ item: ShoppingReminder, to title: String) async -> Bool {
+        guard let listID, let index = reminders.firstIndex(where: { $0.id == item.id }) else { return false }
+        let text = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.unicodeScalars.count <= 180 else { return false }
+        if text == item.title { return true }
+        let current = reminders[index]
+        let group = groupID(for: current)
+        let date = placement(for: current)?.joinedGroupAt
+        do {
+            let saved = try store.rename(item, to: text, listID: listID)
+            placements.removeValue(forKey: item.id)
+            placements[saved.id] = ShoppingPlacement(raw: saved.title, groupID: group,
+                                                      joinedGroupAt: date, awaitingLabel: true)
+            reminders[index] = saved
+            savePlacements()
+            await reload()
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
     func remove(_ item: ShoppingReminder) async {
         guard let listID, reminders.contains(where: { $0.id == item.id }) else { return }
         do {
             try store.remove(item, listID: listID)
             reminders.removeAll { $0.id == item.id }
             marks.removeValue(forKey: item.id)
+            placements.removeValue(forKey: item.id)
             saveMarks()
+            savePlacements()
             await reload()
         } catch {
             self.error = error.localizedDescription
@@ -230,10 +307,29 @@ final class ShoppingModel {
         defaults.set(try? JSONEncoder().encode(marks), forKey: "marks")
     }
 
+    private func savePlacements() {
+        defaults.set(try? JSONEncoder().encode(placements), forKey: "placements")
+    }
+
+    private func resolvePendingEdits() {
+        let now = Date()
+        var updated = placements
+        for (id, placement) in placements where placement.awaitingLabel {
+            if let label = labels[placement.raw] {
+                updated[id] = placement.applying(label, at: now)
+            }
+        }
+        if updated != placements {
+            placements = updated
+            savePlacements()
+        }
+    }
+
     private func updateLabels() {
         labelTask?.cancel()
         guard let token else { return }
-        let wanted = (active + (showBought ? bought : [])).map(\.title)
+        let edits = placements.values.filter(\.awaitingLabel).map(\.raw)
+        let wanted = edits + visiblePurchases.map(\.title)
         let titles = Array(Set(wanted.filter { !$0.isEmpty && $0.unicodeScalars.count <= 180 })).sorted()
         labelTask = Task {
             do {
@@ -242,22 +338,23 @@ final class ShoppingModel {
                 if catalog?.revision != latest.revision { labels = [:] }
                 catalog = latest
                 serverProblem = nil
-                let unknown = titles.filter { labels[$0] == nil || labels[$0]?.pending == true }
-                for offset in stride(from: 0, to: unknown.count, by: 24) {
-                    try Task.checkCancellation()
-                    let batch = Array(unknown[offset..<min(offset + 24, unknown.count)])
-                    try await refreshLabels(batch, token: token, revision: latest.revision)
-                }
                 saveLabels()
-                for _ in 0..<3 {
-                    let pending = titles.filter { labels[$0]?.pending == true }
+                var retryDelay = 2
+                while true {
+                    resolvePendingEdits()
+                    let pending = titles.filter { labels[$0] == nil || labels[$0]?.pending == true }
                     guard !pending.isEmpty else { return }
-                    try await Task.sleep(for: .seconds(2))
                     for offset in stride(from: 0, to: pending.count, by: 24) {
+                        try Task.checkCancellation()
                         let batch = Array(pending[offset..<min(offset + 24, pending.count)])
                         try await refreshLabels(batch, token: token, revision: latest.revision)
                     }
+                    try Task.checkCancellation()
+                    resolvePendingEdits()
                     saveLabels()
+                    guard titles.contains(where: { labels[$0] == nil || labels[$0]?.pending == true }) else { return }
+                    try await Task.sleep(for: .seconds(retryDelay))
+                    retryDelay = min(retryDelay * 2, 60)
                 }
             } catch is CancellationError {
             } catch {

@@ -5,13 +5,16 @@ struct ShoppingView: View {
     @Bindable var model: ShoppingModel
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
-    @State private var showAdd = false
+    @State private var showEditor = false
+    @State private var editing: ShoppingReminder?
+    @State private var editorProblem: String?
     @State private var showConnection = false
     @State private var draft = ""
     @State private var saving = false
 
     private let accent = Color(red: 0.11, green: 0.42, blue: 0.32)
-    private let unknown = MobileAPI.Group(id: "unknown", name: "Без категории", light: "#586261", dark: "#AFB9B7")
+    private let unknown = MobileAPI.Group(id: ShoppingPlacement.unknownGroupID, name: "Без категории",
+                                          light: "#586261", dark: "#AFB9B7")
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -26,10 +29,17 @@ struct ShoppingView: View {
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .task { await model.watch() }
-        .task(id: scenePhase) { if scenePhase == .active { await model.reload() } }
+        .task(id: scenePhase) {
+            if scenePhase == .active {
+                await model.reload()
+                await model.watchConnectivity()
+            } else {
+                model.pauseLabels()
+            }
+        }
         .sheet(isPresented: $showConnection) { ConnectionView(model: model) }
-        .sheet(isPresented: $showAdd) { editor }
-        .alert("Купасок", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
+        .sheet(isPresented: $showEditor) { editor }
+        .alert("Купасок", isPresented: Binding(get: { !showEditor && model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button("Закрыть", role: .cancel) { model.error = nil }
         } message: {
             Text(model.error ?? "")
@@ -115,19 +125,17 @@ struct ShoppingView: View {
 
     private var shoppingList: some View {
         List {
-            let active = model.active
+            let items = model.visiblePurchases
             let groups = model.catalog?.groups ?? [unknown]
             let known = Set(groups.map(\.id))
-            let grouped = Dictionary(grouping: active) { item in
-                let id = model.labels[item.title]?.groupID ?? unknown.id
+            let grouped = Dictionary(grouping: items) { item in
+                let id = model.groupID(for: item)
                 return known.contains(id) ? id : unknown.id
             }
             ForEach(groups) { group in
                 if let rows = grouped[group.id] { rowsSection(rows, group: group) }
             }
-            if model.showBought, !model.bought.isEmpty {
-                rowsSection(model.bought, group: nil)
-            } else if active.isEmpty {
+            if items.isEmpty {
                 ContentUnavailableView(model.reminders.isEmpty ? "Список пока пуст" : "Всё куплено",
                                        systemImage: "basket")
                     .listRowBackground(Color.clear)
@@ -141,8 +149,7 @@ struct ShoppingView: View {
         .refreshable { await model.reload() }
         .overlay(alignment: .bottomTrailing) {
             Button {
-                draft = ""
-                showAdd = true
+                openEditor()
             } label: {
                 Image(systemName: "plus")
                     .font(.title2.weight(.semibold))
@@ -156,26 +163,22 @@ struct ShoppingView: View {
         }
     }
 
-    private func rowsSection(_ items: [ShoppingReminder], group: MobileAPI.Group?) -> some View {
-        let tint = group.map { groupColor($0) } ?? accent
+    private func rowsSection(_ items: [ShoppingReminder], group: MobileAPI.Group) -> some View {
+        let tint = groupColor(group)
         return Section {
             ForEach(items) { item in
                 VStack(spacing: 0) {
                     if item.id == items.first?.id {
-                        if let group {
-                            Rectangle().fill(tint).frame(height: 4)
-                                .accessibilityLabel(group.name)
-                                .accessibilityAddTraits(.isHeader)
-                        } else {
-                            Text("Купленные").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 12).padding(.top, 10).accessibilityAddTraits(.isHeader)
-                        }
+                        Rectangle().fill(tint).frame(height: 4)
+                            .accessibilityLabel(group.name)
+                            .accessibilityAddTraits(.isHeader)
                     } else {
                         Divider().padding(.leading, 44)
                     }
-                    ShoppingRow(item: item, label: model.labels[item.title], tint: tint) {
+                    ShoppingRow(item: item, label: model.displayLabel(for: item), tint: tint) {
                         Task { await model.toggle(item) }
+                    } edit: {
+                        openEditor(item)
                     }
                 }
                 .listRowInsets(EdgeInsets())
@@ -203,31 +206,56 @@ struct ShoppingView: View {
                     .accessibilityLabel("Покупка")
                     .submitLabel(.done)
                     .onSubmit(saveDraft)
+                    .disabled(saving)
+                if let editorProblem {
+                    Text(editorProblem).foregroundStyle(.secondary)
+                }
             }
-            .navigationTitle("Новая покупка")
+            .navigationTitle(editing == nil ? "Новая покупка" : "Редактирование")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Отмена") { showAdd = false }
+                    Button("Отмена") { showEditor = false }
+                        .disabled(saving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Добавить", action: saveDraft).disabled(!canSave)
+                    Button(editing == nil ? "Добавить" : "Сохранить", action: saveDraft).disabled(!canSave)
                 }
             }
         }
         .presentationDetents([.medium, .large])
+        .interactiveDismissDisabled(saving)
     }
 
     private var canSave: Bool {
         !saving && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && draft.unicodeScalars.count <= 180
     }
 
+    private func openEditor(_ item: ShoppingReminder? = nil) {
+        editing = item
+        draft = item?.title ?? ""
+        editorProblem = nil
+        showEditor = true
+    }
+
     private func saveDraft() {
         guard canSave else { return }
         saving = true
+        editorProblem = nil
         Task {
             defer { saving = false }
-            if await model.add(draft) { showAdd = false }
+            let saved: Bool
+            if let editing {
+                saved = await model.rename(editing, to: draft)
+            } else {
+                saved = await model.add(draft)
+            }
+            if saved {
+                showEditor = false
+            } else {
+                editorProblem = model.error ?? "Покупка больше недоступна."
+                model.error = nil
+            }
         }
     }
 }
