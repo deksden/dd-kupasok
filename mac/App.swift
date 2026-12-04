@@ -1,4 +1,5 @@
 import AppKit
+import CoreServices
 import SwiftUI
 
 @MainActor
@@ -116,6 +117,17 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let mainMenu = NSMenu()
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu(title: "Купасок")
+        appMenu.addItem(menuItem("Открыть список", #selector(openList), key: "o"))
+        appMenu.addItem(menuItem("Настройки…", #selector(openSettings), key: ","))
+        appMenu.addItem(.separator())
+        appMenu.addItem(menuItem("Выйти из Купаска", #selector(quit), key: "q"))
+        appItem.submenu = appMenu
+        mainMenu.addItem(appItem)
+        NSApp.mainMenu = mainMenu
+
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         let icon = NSImage(systemSymbolName: "basket", accessibilityDescription: "Купасок")
         icon?.isTemplate = true
@@ -145,7 +157,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         timer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.model.syncNow() }
         }
-        if showOnLaunch { openList() }
+        let launchEvent = NSAppleEventManager.shared().currentAppleEvent
+        let launchedAtLogin = launchEvent?.eventID == kAEOpenApplication &&
+            launchEvent?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+        if showOnLaunch && !launchedAtLogin { openList() }
         model.syncNow(requestAccess: true)
     }
 
@@ -190,7 +205,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     @objc private func syncNow() { model.syncNow(requestAccess: true) }
     @objc private func openSettings() {
         if settingsWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 225),
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 280),
                                   styleMask: [.titled, .closable], backing: .buffered, defer: false)
             window.title = "Настройки Купаска"
             window.isReleasedWhenClosed = false
@@ -272,7 +287,7 @@ private enum Kupasok {
             do {
                 guard let lock = try acquireLock(for: path) else { return }
                 let app = NSApplication.shared
-                app.setActivationPolicy(.accessory)
+                app.setActivationPolicy(.regular)
                 let delegate = AppDelegate(model: SyncModel(configURL: path), showOnLaunch: args.isEmpty)
                 app.delegate = delegate
                 withExtendedLifetime((delegate, lock)) { app.run() }

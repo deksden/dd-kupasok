@@ -23,6 +23,8 @@ struct ClassificationSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
+            LoginSettingsView()
+            Divider()
             Text("Классификация покупок").font(.title2.weight(.semibold))
             if let settings {
                 settingsForm(settings)
