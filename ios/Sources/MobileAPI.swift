@@ -13,6 +13,7 @@ struct MobileAPI: Sendable {
         let title: String
         let quantity: String?
         let note: String?
+        let detail: String?
         let groupID: String
         let pending: Bool?
     }
@@ -29,7 +30,10 @@ struct MobileAPI: Sendable {
 
     private struct Code: Encodable { let code: String }
     private struct Pairing: Decodable { let token: String }
-    private struct Titles: Encodable { let titles: [String] }
+    private struct Titles: Encodable {
+        let titles: [String]
+        let rightColumnDetail = true
+    }
     private struct Logout: Decodable { let ok: Bool }
 
     let transport: KupasokAPI

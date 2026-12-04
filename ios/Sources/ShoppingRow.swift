@@ -22,13 +22,25 @@ struct ShoppingRow: View {
                     }
                 }
                 Spacer(minLength: 6)
-                if let quantity = label?.quantity {
-                    Text(quantity)
-                        .font(.subheadline.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(item.completed ? Color.secondary : tint)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 6))
+                if label?.quantity != nil || label?.detail != nil {
+                    VStack(alignment: .trailing, spacing: 3) {
+                        if let quantity = label?.quantity {
+                            Text(quantity)
+                                .font(.subheadline.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(item.completed ? Color.secondary : tint)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 6))
+                        }
+                        if let detail = label?.detail {
+                            Text(detail)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: 144, alignment: .trailing)
+                        }
+                    }
+                    .multilineTextAlignment(.trailing)
                 }
             }
             .padding(.horizontal, 12)

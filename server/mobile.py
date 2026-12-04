@@ -117,9 +117,14 @@ class Mobile:
 
         if path == "groups":
             return 200, {"groups": GROUPS, "revision": self.classifier.revision}
-        titles = read_body().get("titles")
+        payload = read_body()
+        titles = payload.get("titles")
         if (not isinstance(titles, list) or len(titles) > 24
                 or any(not isinstance(title, str) or not title.strip() or len(title) > 180 for title in titles)):
             return 400, INVALID
         results = self.classifier.classify(dict.fromkeys(titles), now)
+        if payload.get("rightColumnDetail") is not True:
+            for item in results:
+                if item["detail"]:
+                    item["note"] = "\n".join(filter(None, (item["note"], item["detail"])))
         return 200, {"items": results, "revision": self.classifier.revision}

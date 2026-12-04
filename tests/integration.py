@@ -98,6 +98,24 @@ class ShoppingFlow(unittest.TestCase):
         self.assertEqual(decorated("Сок 1,5 л — без сахара")["note"], "без сахара")
         self.assertEqual(decorated("Гель для посуды")["groupID"], "household")
 
+    def test_colon_detail_and_title_commas(self):
+        prefix = "mobile/v1/"
+        _, issued = self.post(prefix + "pairing/issue", {}, BRIDGE)
+        _, device = self.post(prefix + "pairing/redeem", {"code": issued["code"]})
+        raw = "Вода, минеральная 1,5 л: без газа"
+        batch = {"titles": [raw, "Сыр,гауда: нарезка, тонко", "Молоко 3,2%:"], "rightColumnDetail": True}
+        status, result = self.post(prefix + "classify", batch, device["token"])
+        self.assertEqual(status, 200)
+        water, cheese, milk = result["items"]
+        self.assertEqual((water["raw"], water["title"], water["quantity"], water["detail"], water["note"]),
+                         (raw, "Вода минеральная", "1,5 л", "без газа", None))
+        self.assertEqual((cheese["title"], cheese["detail"], cheese["groupID"]),
+                         ("Сыр гауда", "нарезка, тонко", "dairy"))
+        self.assertEqual((milk["title"], milk["detail"]), ("Молоко 3,2%", None))
+        status, legacy = self.post(prefix + "classify", {"titles": [raw]}, device["token"])
+        self.assertEqual(status, 200)
+        self.assertEqual(legacy["items"][0]["note"], "без газа")
+
     def test_pairing_attempt_limit_survives_restart(self):
         route = "mobile/v1/pairing/"
         with patch("mobile.time.time", return_value=600):
