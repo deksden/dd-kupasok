@@ -67,7 +67,7 @@ private struct Receipt: Codable {
 final class Bridge {
     private let store = EKEventStore()
     private let config: Configuration
-    private let session: URLSession
+    private let api: KupasokAPI
     private let receiptsURL: URL
 
     init(configURL: URL) throws {
@@ -79,11 +79,7 @@ final class Bridge {
         }
         self.config = config
         receiptsURL = configURL.deletingLastPathComponent().appending(path: "receipts.json")
-        let urlConfiguration = URLSessionConfiguration.ephemeral
-        urlConfiguration.timeoutIntervalForRequest = 6
-        urlConfiguration.timeoutIntervalForResource = 8
-        urlConfiguration.urlCache = nil
-        self.session = URLSession(configuration: urlConfiguration, delegate: RedirectGuard(), delegateQueue: nil)
+        api = KupasokAPI(server: config.server)
     }
 
     func authorize() async throws {
@@ -125,17 +121,15 @@ final class Bridge {
     }
 
     private func post<Response: Decodable>(_ endpoint: String, body: Data) async throws -> Response {
-        let url = config.server.appendingPathComponent("kupasok").appendingPathComponent("sync").appendingPathComponent(endpoint)
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("Bearer " + config.token, forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = body
-        let (data, response) = try await session.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+        do {
+            return try await api.post("kupasok/sync/" + endpoint, token: config.token, body: body)
+        } catch is KupasokAPI.Failure {
             throw BridgeError.serverRejected
         }
-        return try JSONDecoder().decode(Response.self, from: data)
+    }
+
+    func issuePairingCode() async throws -> KupasokAPI.PairingCode {
+        try await api.issuePairingCode(bridgeToken: config.token)
     }
 
     private func openItems(_ reminders: [EKReminder]) -> [ShoppingItem] {
@@ -240,14 +234,5 @@ final class Bridge {
             try saveReceipts(receipts)
         }
         return applied.count
-    }
-}
-
-private final class RedirectGuard: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest,
-                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-        completionHandler(nil)
     }
 }

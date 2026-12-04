@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zoneinfo import ZoneInfo
+from mobile import Mobile, PREFIX as MOBILE_PREFIX
 
 LIST_COMMANDS = {
     "список", "список покупок", "мой список покупок",
@@ -326,6 +327,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def route(self):
         token = bearer(self.headers)
+        if self.path.startswith(MOBILE_PREFIX):
+            return self.server.mobile.route(
+                self.path.removeprefix(MOBILE_PREFIX), token, self.server.bridge_token, self.read_json
+            )
         if self.path in {"/kupasok/sync/pull", "/kupasok/sync/push"}:
             if not token or not hmac.compare_digest(token, self.server.bridge_token):
                 return 401, {"error": "unauthorized"}
@@ -370,15 +375,29 @@ class Handler(BaseHTTPRequestHandler):
         return 404, {"error": "not_found"}
 
 
-def make_server(address, db_path, bridge_token, client_id="", owner="", verifier=yandex_verified):
+class KupasokServer(ThreadingHTTPServer):
+    def server_close(self):
+        super().server_close()
+        if hasattr(self, "mobile"):
+            self.mobile.classifier.close()
+
+
+def make_server(address, db_path, bridge_token, client_id="", owner="", verifier=yandex_verified,
+                openrouter_key="", mobile_model="perplexity/pplx-decider-v1.3:free"):
     if len(bridge_token) < 32 or (client_id and not owner):
         raise ValueError("Set a bridge token and configure an owner for OAuth")
-    server = ThreadingHTTPServer(address, Handler)
-    server.store = Store(db_path)
+    store = Store(db_path)
+    server = KupasokServer(address, Handler)
+    server.store = store
     server.bridge_token = bridge_token
     server.client_id = client_id
     server.owner = owner
     server.verify = verifier
+    try:
+        server.mobile = Mobile(store, openrouter_key, mobile_model)
+    except Exception:
+        server.server_close()
+        raise
     return server
 
 
@@ -388,5 +407,7 @@ if __name__ == "__main__":
     with make_server(
         ("127.0.0.1", 8795), Path(os.environ["STATE_DIRECTORY"]) / "kupasok.sqlite3",
         token, os.environ.get("KUPASOK_YANDEX_CLIENT_ID", ""), os.environ.get("KUPASOK_OWNER", ""),
+        openrouter_key=os.environ.get("OPENROUTER_API_KEY", ""),
+        mobile_model=os.environ.get("KUPASOK_MOBILE_MODEL", "perplexity/pplx-decider-v1.3:free"),
     ) as server:
         server.serve_forever()

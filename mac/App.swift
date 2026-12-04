@@ -44,6 +44,12 @@ final class SyncModel: ObservableObject {
         if let lastSync { return "Последняя синхронизация \(syncDate(lastSync))" }
         return "Синхронизации ещё не было"
     }
+
+    func issuePairingCode() async throws -> KupasokAPI.PairingCode {
+        let bridge = try self.bridge ?? Bridge(configURL: configURL)
+        self.bridge = bridge
+        return try await bridge.issuePairingCode()
+    }
 }
 
 private func syncErrorMessage(_ error: Error) -> String {
@@ -102,6 +108,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         menu.addItem(menuItem("Открыть список", #selector(openList), key: "o"))
         sync.target = self
         menu.addItem(sync)
+        menu.addItem(menuItem("Подключить iPhone…", #selector(pairPhone), key: ""))
         menu.addItem(.separator())
         menu.addItem(menuItem("Выйти из Купаска", #selector(quit), key: "q"))
         item.menu = menu
@@ -155,6 +162,30 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
     @objc private func syncNow() { model.syncNow(requestAccess: true) }
+    @objc private func pairPhone() {
+        Task {
+            let alert = NSAlert()
+            do {
+                let pairing = try await model.issuePairingCode()
+                alert.messageText = "Код подключения"
+                alert.informativeText = "\(pairing.code)\n\nВведите его в Купаске на iPhone. Код действует \(pairing.expiresIn / 60) минут и используется один раз."
+                alert.addButton(withTitle: "Скопировать код")
+                alert.addButton(withTitle: "Закрыть")
+                NSApp.activate()
+                if alert.runModal() == .alertFirstButtonReturn {
+                    let pasteboard = NSPasteboard.general
+                    pasteboard.clearContents()
+                    pasteboard.setString(pairing.code, forType: .string)
+                }
+            } catch {
+                alert.messageText = "Не удалось получить код"
+                alert.informativeText = "Проверьте связь с сервером и попробуйте снова."
+                alert.addButton(withTitle: "Закрыть")
+                NSApp.activate()
+                alert.runModal()
+            }
+        }
+    }
     @objc private func wake(_ notification: Notification) { model.syncNow() }
     @objc private func quit() { NSApp.terminate(nil) }
 }

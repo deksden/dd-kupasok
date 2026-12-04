@@ -1,0 +1,450 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		0CC4D2E160BB8A9B5DE16E78 /* Kupasok.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 41392074EA647DDF1E3320A8 /* Kupasok.xcassets */; };
+		21318232643C2B1021DDBF15 /* KupasokAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D579653825D928FBA7199F7 /* KupasokAPI.swift */; };
+		2C8392B159E1D0A6C125F91B /* ReminderStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 617A7946FE8B065F32CA578F /* ReminderStore.swift */; };
+		516F0FEDEEEE6E61F89096FF /* ReminderStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5FF2985F57CDCE83A576E91 /* ReminderStoreTests.swift */; };
+		51B5E3B200B1EDF7A662BB2C /* ShoppingReminder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A89A1AD32E1C6334D8AEADA /* ShoppingReminder.swift */; };
+		5EFC4907A6C5302D7F885C7A /* DeviceCredential.swift in Sources */ = {isa = PBXBuildFile; fileRef = C52EB5AB04DA8216EC157490 /* DeviceCredential.swift */; };
+		63D4E560B6E28CE460DD32AF /* ShoppingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19D459B3880942E76F95CF37 /* ShoppingView.swift */; };
+		76FC2A35C21CC06690FD7E72 /* MobileAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEBBFC4B57454944CFCF46B0 /* MobileAPI.swift */; };
+		BBFCA3B68ACDC11763816334 /* ConnectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBB45FCA7C30710A9BDE806C /* ConnectionView.swift */; };
+		C1A8B45A71DFED042C65353F /* KupasokApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A30F9BCFA7E796178728C28 /* KupasokApp.swift */; };
+		E3C105579A3E02BF9A08BBA2 /* ShoppingModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 177E89D055957FBEC1EABD49 /* ShoppingModel.swift */; };
+		E5365C5EB1C0EC9E213D2EB9 /* ShoppingRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70252AEDD92E582DE20FC4B5 /* ShoppingRow.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		CCCAAEA39B76F47F4A7C6495 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 3C7AD06A1E507E246765FAEB /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AF3788C023B8D26479DFDD80;
+			remoteInfo = Kupasok;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		177E89D055957FBEC1EABD49 /* ShoppingModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShoppingModel.swift; sourceTree = "<group>"; };
+		19D459B3880942E76F95CF37 /* ShoppingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShoppingView.swift; sourceTree = "<group>"; };
+		3A89A1AD32E1C6334D8AEADA /* ShoppingReminder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShoppingReminder.swift; sourceTree = "<group>"; };
+		41392074EA647DDF1E3320A8 /* Kupasok.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Kupasok.xcassets; sourceTree = "<group>"; };
+		4A30F9BCFA7E796178728C28 /* KupasokApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KupasokApp.swift; sourceTree = "<group>"; };
+		5D579653825D928FBA7199F7 /* KupasokAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KupasokAPI.swift; sourceTree = "<group>"; };
+		617A7946FE8B065F32CA578F /* ReminderStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReminderStore.swift; sourceTree = "<group>"; };
+		70252AEDD92E582DE20FC4B5 /* ShoppingRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShoppingRow.swift; sourceTree = "<group>"; };
+		8D67C1D1F578315204B59736 /* KupasokTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = KupasokTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		B1188058B035184357FCC71E /* Kupasok.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Kupasok.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		C52EB5AB04DA8216EC157490 /* DeviceCredential.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceCredential.swift; sourceTree = "<group>"; };
+		C5FF2985F57CDCE83A576E91 /* ReminderStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReminderStoreTests.swift; sourceTree = "<group>"; };
+		CBB45FCA7C30710A9BDE806C /* ConnectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionView.swift; sourceTree = "<group>"; };
+		DEBBFC4B57454944CFCF46B0 /* MobileAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileAPI.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		4B83293C8818516DF1599308 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				B1188058B035184357FCC71E /* Kupasok.app */,
+				8D67C1D1F578315204B59736 /* KupasokTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		714B4F5EE05377E184308F68 /* swift */ = {
+			isa = PBXGroup;
+			children = (
+				5D579653825D928FBA7199F7 /* KupasokAPI.swift */,
+			);
+			name = swift;
+			path = ../shared/swift;
+			sourceTree = "<group>";
+		};
+		773B59661A047FB40A9BEF7F /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				CBB45FCA7C30710A9BDE806C /* ConnectionView.swift */,
+				C52EB5AB04DA8216EC157490 /* DeviceCredential.swift */,
+				4A30F9BCFA7E796178728C28 /* KupasokApp.swift */,
+				DEBBFC4B57454944CFCF46B0 /* MobileAPI.swift */,
+				617A7946FE8B065F32CA578F /* ReminderStore.swift */,
+				177E89D055957FBEC1EABD49 /* ShoppingModel.swift */,
+				3A89A1AD32E1C6334D8AEADA /* ShoppingReminder.swift */,
+				70252AEDD92E582DE20FC4B5 /* ShoppingRow.swift */,
+				19D459B3880942E76F95CF37 /* ShoppingView.swift */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		8AA98301237BEF53F6943B8B = {
+			isa = PBXGroup;
+			children = (
+				A49FC3E745EC3E1798C60868 /* assets */,
+				773B59661A047FB40A9BEF7F /* Sources */,
+				714B4F5EE05377E184308F68 /* swift */,
+				8CF47B4DB036719F4EB74607 /* Tests */,
+				4B83293C8818516DF1599308 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		8CF47B4DB036719F4EB74607 /* Tests */ = {
+			isa = PBXGroup;
+			children = (
+				C5FF2985F57CDCE83A576E91 /* ReminderStoreTests.swift */,
+			);
+			path = Tests;
+			sourceTree = "<group>";
+		};
+		A49FC3E745EC3E1798C60868 /* assets */ = {
+			isa = PBXGroup;
+			children = (
+				41392074EA647DDF1E3320A8 /* Kupasok.xcassets */,
+			);
+			name = assets;
+			path = ../assets;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		8811A1FE6F83500CA3C78C23 /* KupasokTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4814CA648A304630DCE6716D /* Build configuration list for PBXNativeTarget "KupasokTests" */;
+			buildPhases = (
+				2C9F1FD8D5C31FCC4B25FE7A /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				94CAC5AD8A468C41BD5742BC /* PBXTargetDependency */,
+			);
+			name = KupasokTests;
+			packageProductDependencies = (
+			);
+			productName = KupasokTests;
+			productReference = 8D67C1D1F578315204B59736 /* KupasokTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		AF3788C023B8D26479DFDD80 /* Kupasok */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4701BCD78A6780318939579A /* Build configuration list for PBXNativeTarget "Kupasok" */;
+			buildPhases = (
+				87B0FE21581AAD14A7E2D829 /* Sources */,
+				86F4A151A4E99B1CB61E8A25 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Kupasok;
+			packageProductDependencies = (
+			);
+			productName = Kupasok;
+			productReference = B1188058B035184357FCC71E /* Kupasok.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		3C7AD06A1E507E246765FAEB /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+				};
+			};
+			buildConfigurationList = 43E910B0E3796DB2B669D651 /* Build configuration list for PBXProject "Kupasok" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 8AA98301237BEF53F6943B8B;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 4B83293C8818516DF1599308 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				AF3788C023B8D26479DFDD80 /* Kupasok */,
+				8811A1FE6F83500CA3C78C23 /* KupasokTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		86F4A151A4E99B1CB61E8A25 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				0CC4D2E160BB8A9B5DE16E78 /* Kupasok.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		2C9F1FD8D5C31FCC4B25FE7A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				516F0FEDEEEE6E61F89096FF /* ReminderStoreTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		87B0FE21581AAD14A7E2D829 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BBFCA3B68ACDC11763816334 /* ConnectionView.swift in Sources */,
+				5EFC4907A6C5302D7F885C7A /* DeviceCredential.swift in Sources */,
+				21318232643C2B1021DDBF15 /* KupasokAPI.swift in Sources */,
+				C1A8B45A71DFED042C65353F /* KupasokApp.swift in Sources */,
+				76FC2A35C21CC06690FD7E72 /* MobileAPI.swift in Sources */,
+				2C8392B159E1D0A6C125F91B /* ReminderStore.swift in Sources */,
+				E3C105579A3E02BF9A08BBA2 /* ShoppingModel.swift in Sources */,
+				51B5E3B200B1EDF7A662BB2C /* ShoppingReminder.swift in Sources */,
+				E5365C5EB1C0EC9E213D2EB9 /* ShoppingRow.swift in Sources */,
+				63D4E560B6E28CE460DD32AF /* ShoppingView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		94CAC5AD8A468C41BD5742BC /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AF3788C023B8D26479DFDD80 /* Kupasok */;
+			targetProxy = CCCAAEA39B76F47F4A7C6495 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		2A99F1B055BFBE14C9E41356 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.deksden.kupasok.ios.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Kupasok.app/Kupasok";
+			};
+			name = Debug;
+		};
+		9AD792505E29754627456DC2 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		B744A0BCF9F09A7F11A42040 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.deksden.kupasok.ios;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		D032D34D81493A3E85D4C011 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.deksden.kupasok.ios.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Kupasok.app/Kupasok";
+			};
+			name = Release;
+		};
+		D414D73C0645C03602CB5940 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.deksden.kupasok.ios;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		EFD34DF55EE120510ED6A626 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		43E910B0E3796DB2B669D651 /* Build configuration list for PBXProject "Kupasok" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				EFD34DF55EE120510ED6A626 /* Debug */,
+				9AD792505E29754627456DC2 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		4701BCD78A6780318939579A /* Build configuration list for PBXNativeTarget "Kupasok" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D414D73C0645C03602CB5940 /* Debug */,
+				B744A0BCF9F09A7F11A42040 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		4814CA648A304630DCE6716D /* Build configuration list for PBXNativeTarget "KupasokTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				2A99F1B055BFBE14C9E41356 /* Debug */,
+				D032D34D81493A3E85D4C011 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 3C7AD06A1E507E246765FAEB /* Project object */;
+}

@@ -6,10 +6,12 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from kupasok import FRESH_FOR, make_server
+from classification import decorated
 
 BRIDGE = "test-bridge-token-" * 3
 OWNER = "sample-owner-token"
@@ -59,6 +61,59 @@ class ShoppingFlow(unittest.TestCase):
             "session": {"session_id": "fixture", "message_id": message},
             "meta": {"interfaces": {"account_linking": {}}},
         }, token)[1]
+
+    def test_mobile_pairing_and_scope(self):
+        v1 = "mobile/v1/"
+        self.assertEqual(self.post(v1 + "pairing/issue", {}, OWNER)[0], 401)
+        self.assertEqual(self.post(v1 + "groups", {}, BRIDGE)[0], 401)
+        status, pairing = self.post(v1 + "pairing/issue", {}, BRIDGE)
+        self.assertEqual(status, 200)
+        status, session = self.post(v1 + "pairing/redeem", {"code": pairing["code"].lower()})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.post(v1 + "pairing/redeem", {"code": pairing["code"]})[0], 401)
+        token = session["token"]
+        self.assertEqual(self.post("sync/pull", {}, token)[0], 401)
+        self.assertEqual(self.post(v1 + "pairing/issue", {}, token)[0], 401)
+        self.assertEqual(self.post(v1 + "groups", {}, token)[1]["groups"][0]["id"], "produce")
+        status, result = self.post(v1 + "classify", {"titles": ["Молоко 2 бут", "Рис 1 уп", "Хлеб — без изюма"]}, token)
+        self.assertEqual(status, 200)
+        self.assertEqual([row["groupID"] for row in result["items"]], ["dairy", "pantry", "bakery"])
+        self.assertEqual(result["items"][0]["quantity"], "2 бут")
+        self.assertEqual(result["items"][2]["note"], "без изюма")
+        self.assertEqual(self.post(v1 + "classify", {"titles": ["x"] * 25}, token)[0], 400)
+        self.stop()
+        self.start()
+        self.assertEqual(self.post(v1 + "groups", {}, token)[0], 200)
+        self.assertEqual(self.post(v1 + "logout", {}, token)[0], 200)
+        self.assertEqual(self.post(v1 + "groups", {}, token)[0], 401)
+
+    def test_mobile_expiry_and_literal_title(self):
+        mobile = self.server.mobile
+        code = mobile.issue(0)["code"]
+        self.assertIsNone(mobile.redeem(code, 600))
+        self.assertEqual(decorated("Молоко 3,2%")["title"], "Молоко 3,2%")
+        self.assertEqual(decorated("Сок 1,5 л — без сахара")["quantity"], "1,5 л")
+        self.assertEqual(decorated("Сок 1,5 л — без сахара")["note"], "без сахара")
+        self.assertEqual(decorated("Гель для посуды")["groupID"], "household")
+
+    def test_model_uses_only_literal_suffix(self):
+        item = decorated("Яблоки три коробочки")
+        decision = {"answers": {
+            "group": {"choice": "produce", "probabilities": {"produce": 0.98}},
+            "suffix": {"probabilities": {"name": 0.1, "quantity": 0.9, "note": 0, "both": 0}},
+        }}
+        classifier = self.server.mobile.classifier
+        quantity = {"confidence": 0.92, "span": [7, 20], "value": "три коробочки"}
+        with patch.object(classifier, "openrouter", side_effect=[decision, {"answers": {"quantity": quantity}}]):
+            result = classifier.infer(item)
+        self.assertEqual(result["title"], "Яблоки")
+        self.assertEqual(result["quantity"], "три коробочки")
+        self.assertEqual(result["residualProbability"], 0.9)
+        quantity["value"] = "3 коробочки"
+        with patch.object(classifier, "openrouter", side_effect=[decision, {"answers": {"quantity": quantity}}]):
+            result = classifier.infer(item)
+        self.assertEqual(result["title"], item["raw"])
+        self.assertIsNone(result["quantity"])
 
     def test_offline_queue_restart_and_ack(self):
         self.assertIn("ещё не получил", self.alice("что в списке")["response"]["text"])

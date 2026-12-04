@@ -10,6 +10,7 @@ StateDirectory=dd-kupasok
 StateDirectoryMode=0700
 LoadCredential=bridge-token:/etc/dd-kupasok/bridge-token
 EnvironmentFile=/etc/dd-kupasok/settings
+EnvironmentFile=-/etc/dd-kupasok/openrouter
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

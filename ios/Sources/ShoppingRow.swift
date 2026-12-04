@@ -1,0 +1,54 @@
+import SwiftUI
+
+struct ShoppingRow: View {
+    let item: ShoppingReminder
+    let label: MobileAPI.Label?
+    let tint: Color
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 11) {
+                Image(systemName: item.completed ? "checkmark.square.fill" : "square")
+                    .font(.system(size: 21))
+                    .foregroundStyle(tint)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(label?.title ?? item.title)
+                        .foregroundStyle(item.completed ? Color.secondary : Color.primary)
+                        .strikethrough(item.completed)
+                    ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
+                        Text(note).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 6)
+                if let quantity = label?.quantity {
+                    Text(quantity)
+                        .font(.subheadline.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(item.completed ? Color.secondary : tint)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 6))
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(item.completed ? "Куплено" : "К покупке")
+        .accessibilityHint(item.completed ? "Вернуть в список" : "Отметить купленным")
+    }
+
+    private var notes: [String] {
+        var values = label?.note.map { [$0] } ?? []
+        if let notes = item.notes {
+            let original = notes.split(separator: "\n", omittingEmptySubsequences: false)
+                .filter { !$0.hasPrefix("Kupasok command: ") }.joined(separator: "\n")
+            if !original.isEmpty, !values.contains(original) { values.append(original) }
+        }
+        return values
+    }
+}
