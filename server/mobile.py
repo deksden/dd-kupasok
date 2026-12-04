@@ -11,7 +11,10 @@ from classification import GROUPS, Classifier
 PREFIX = "/kupasok/mobile/v1/"
 ROUTES = frozenset(("pairing/issue", "pairing/redeem", "groups", "classify", "logout"))
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+CODE_LENGTH = 6
 CODE_TTL = 10 * 60
+ATTEMPT_WINDOW = 60
+MAX_FAILED_ATTEMPTS = 12
 DEVICE_TTL = 180 * 86400
 DENIED = {"error": "unauthorized"}
 INVALID = {"error": "invalid_request"}
@@ -21,9 +24,14 @@ def digest(value):
     return hashlib.sha256(value.encode("ascii")).hexdigest()
 
 
+class PairingLimited(Exception):
+    pass
+
+
 class Mobile:
-    def __init__(self, store, openrouter_key="", model="perplexity/pplx-decider-v1.3:free"):
+    def __init__(self, store, bridge_token, openrouter_key="", model="perplexity/pplx-decider-v1.3:free"):
         self.store = store
+        self.pairing_key = bridge_token.encode()
         with store.db() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS mobile_pairing (
@@ -34,30 +42,48 @@ class Mobile:
                     hash TEXT PRIMARY KEY,
                     expires_at INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS mobile_pairing_failure (
+                    occurred_at INTEGER NOT NULL
+                );
             """)
         self.classifier = Classifier(store, openrouter_key, model)
 
+    def code_digest(self, code):
+        return hmac.new(self.pairing_key, code.encode("ascii"), hashlib.sha256).hexdigest()
+
     def issue(self, now):
-        code = "".join(secrets.choice(CODE_ALPHABET) for _ in range(16))
         with self.store.db() as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("DELETE FROM mobile_pairing WHERE expires_at <= ?", (now,))
             db.execute("DELETE FROM mobile_device WHERE expires_at <= ?", (now,))
-            db.execute("INSERT INTO mobile_pairing VALUES (?, ?)", (digest(code), now + CODE_TTL))
-        return {"code": "-".join(code[index:index + 4] for index in range(0, 16, 4)), "expiresIn": CODE_TTL}
+            while True:
+                code = "".join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_LENGTH))
+                inserted = db.execute(
+                    "INSERT OR IGNORE INTO mobile_pairing VALUES (?, ?)",
+                    (self.code_digest(code), now + CODE_TTL),
+                ).rowcount
+                if inserted:
+                    break
+        return {"code": code[:3] + "-" + code[3:], "expiresIn": CODE_TTL}
 
     def redeem(self, code, now):
         if not isinstance(code, str) or len(code) > 32:
             return None
-        code = code.replace("-", "").replace(" ", "").upper()
-        if not re.fullmatch(f"[{CODE_ALPHABET}]{{16}}", code):
+        code = re.sub(r"[-\s]", "", code).upper()
+        if not re.fullmatch(f"[{CODE_ALPHABET}]{{{CODE_LENGTH}}}", code):
             return None
         token = "kp1_" + secrets.token_urlsafe(32)
         with self.store.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("DELETE FROM mobile_pairing_failure WHERE occurred_at <= ?", (now - ATTEMPT_WINDOW,))
+            attempts = db.execute("SELECT count(*) FROM mobile_pairing_failure").fetchone()[0]
+            if attempts >= MAX_FAILED_ATTEMPTS:
+                raise PairingLimited
             removed = db.execute(
-                "DELETE FROM mobile_pairing WHERE hash = ? AND expires_at > ?", (digest(code), now)
+                "DELETE FROM mobile_pairing WHERE hash = ? AND expires_at > ?", (self.code_digest(code), now)
             ).rowcount
             if removed != 1:
+                db.execute("INSERT INTO mobile_pairing_failure VALUES (?)", (now,))
                 return None
             db.execute("INSERT INTO mobile_device VALUES (?, ?)", (digest(token), now + DEVICE_TTL))
         return {"token": token}
@@ -71,7 +97,10 @@ class Mobile:
                 return 401, DENIED
             return 200, self.issue(now)
         if path == "pairing/redeem":
-            result = self.redeem(read_body().get("code"), now)
+            try:
+                result = self.redeem(read_body().get("code"), now)
+            except PairingLimited:
+                return 429, {"error": "too_many_attempts"}
             return (200, result) if result else (401, DENIED)
 
         if not re.fullmatch(r"kp1_[A-Za-z0-9_-]{43}", token):

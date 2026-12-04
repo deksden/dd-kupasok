@@ -394,7 +394,7 @@ def make_server(address, db_path, bridge_token, client_id="", owner="", verifier
     server.owner = owner
     server.verify = verifier
     try:
-        server.mobile = Mobile(store, openrouter_key, mobile_model)
+        server.mobile = Mobile(store, bridge_token, openrouter_key, mobile_model)
     except Exception:
         server.server_close()
         raise

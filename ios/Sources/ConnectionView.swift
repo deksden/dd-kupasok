@@ -17,20 +17,20 @@ struct ConnectionView: View {
                     }
                 } else {
                     Section {
-                        TextField("XXXX-XXXX-XXXX-XXXX", text: $code)
+                        TextField("K7M-4PN", text: $code)
                             .accessibilityLabel("Код подключения")
                             .textInputAutocapitalization(.characters)
                             .autocorrectionDisabled()
                             .font(.body.monospaced())
                         Button("Подключить") {
                             Task {
-                                await model.connect(code: code)
+                                await model.connect(code: normalizedCode)
                                 if model.connected { dismiss() }
                             }
                         }
                         .disabled(model.connecting || !validCode)
                     } footer: {
-                        Text("На Mac выберите в меню Купаска «Подключить iPhone…» и введите полученный код.")
+                        Text("На Mac выберите в меню Купаска «Подключить iPhone…» и введите код из шести символов.")
                     }
                 }
                 if let problem = model.serverProblem { Text(problem).foregroundStyle(.secondary) }
@@ -44,6 +44,11 @@ struct ConnectionView: View {
     }
 
     private var validCode: Bool {
-        code.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.count == 16
+        let alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        return normalizedCode.count == 6 && normalizedCode.allSatisfy { alphabet.contains($0) }
+    }
+
+    private var normalizedCode: String {
+        code.uppercased().filter { !$0.isWhitespace && $0 != "-" }
     }
 }

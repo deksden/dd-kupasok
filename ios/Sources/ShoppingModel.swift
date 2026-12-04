@@ -178,6 +178,8 @@ final class ShoppingModel {
         } catch let failure as KupasokAPI.Failure {
             if case .rejected(401) = failure {
                 serverProblem = "Код неверный, уже использован или истёк."
+            } else if case .rejected(429) = failure {
+                serverProblem = "Слишком много попыток. Попробуйте через минуту."
             } else {
                 serverProblem = "Сервер сейчас недоступен."
             }

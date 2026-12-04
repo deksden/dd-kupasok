@@ -12,6 +12,7 @@ from urllib.request import Request, urlopen
 
 from kupasok import FRESH_FOR, make_server
 from classification import decorated
+from mobile import ATTEMPT_WINDOW, CODE_ALPHABET, MAX_FAILED_ATTEMPTS
 
 BRIDGE = "test-bridge-token-" * 3
 OWNER = "sample-owner-token"
@@ -68,7 +69,8 @@ class ShoppingFlow(unittest.TestCase):
         self.assertEqual(self.post(v1 + "groups", {}, BRIDGE)[0], 401)
         status, pairing = self.post(v1 + "pairing/issue", {}, BRIDGE)
         self.assertEqual(status, 200)
-        status, session = self.post(v1 + "pairing/redeem", {"code": pairing["code"].lower()})
+        self.assertRegex(pairing["code"], rf"^[{CODE_ALPHABET}]{{3}}-[{CODE_ALPHABET}]{{3}}$")
+        status, session = self.post(v1 + "pairing/redeem", {"code": pairing["code"].replace("-", " ").lower()})
         self.assertEqual(status, 200)
         self.assertEqual(self.post(v1 + "pairing/redeem", {"code": pairing["code"]})[0], 401)
         token = session["token"]
@@ -95,6 +97,21 @@ class ShoppingFlow(unittest.TestCase):
         self.assertEqual(decorated("Сок 1,5 л — без сахара")["quantity"], "1,5 л")
         self.assertEqual(decorated("Сок 1,5 л — без сахара")["note"], "без сахара")
         self.assertEqual(decorated("Гель для посуды")["groupID"], "household")
+
+    def test_pairing_attempt_limit_survives_restart(self):
+        route = "mobile/v1/pairing/"
+        with patch("mobile.time.time", return_value=600):
+            status, issued = self.post(route + "issue", {}, BRIDGE)
+            self.assertEqual(status, 200)
+            code = issued["code"]
+            wrong = "AAA-AAA" if code != "AAA-AAA" else "BBB-BBB"
+            for _ in range(MAX_FAILED_ATTEMPTS):
+                self.assertEqual(self.post(route + "redeem", {"code": wrong})[0], 401)
+            self.stop()
+            self.start()
+            self.assertEqual(self.post(route + "redeem", {"code": code})[0], 429)
+        with patch("mobile.time.time", return_value=600 + ATTEMPT_WINDOW):
+            self.assertEqual(self.post(route + "redeem", {"code": code})[0], 200)
 
     def test_model_uses_only_literal_suffix(self):
         item = decorated("Яблоки три коробочки")
