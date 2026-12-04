@@ -9,7 +9,7 @@ import time
 from classification import GROUPS, Classifier
 
 PREFIX = "/kupasok/mobile/v1/"
-ROUTES = frozenset(("pairing/issue", "pairing/redeem", "groups", "classify", "logout"))
+ROUTES = frozenset(("pairing/issue", "pairing/redeem", "groups", "classify", "classification/settings", "logout"))
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 CODE_LENGTH = 6
 CODE_TTL = 10 * 60
@@ -103,6 +103,11 @@ class Mobile:
                 return 429, {"error": "too_many_attempts"}
             return (200, result) if result else (401, DENIED)
 
+        if path == "classification/settings":
+            if not token or not hmac.compare_digest(token, bridge_token):
+                return 401, DENIED
+            return self.classifier.settings(read_body())
+
         is_bridge = path in {"groups", "classify"} and bool(token) and hmac.compare_digest(token, bridge_token)
         if not is_bridge and not re.fullmatch(r"kp1_[A-Za-z0-9_-]{43}", token):
             return 401, DENIED
@@ -117,15 +122,15 @@ class Mobile:
                 return 401, DENIED
 
         if path == "groups":
-            return 200, {"groups": GROUPS, "revision": self.classifier.revision}
+            return 200, {"groups": GROUPS, "revision": self.classifier.revision_for(self.classifier.selected_model())}
         payload = read_body()
         titles = payload.get("titles")
         if (not isinstance(titles, list) or len(titles) > 24
                 or any(not isinstance(title, str) or not title.strip() or len(title) > 180 for title in titles)):
             return 400, INVALID
-        results = self.classifier.classify(dict.fromkeys(titles), now)
+        results, revision = self.classifier.classify(dict.fromkeys(titles), now)
         if payload.get("rightColumnDetail") is not True:
             for item in results:
                 if item["detail"]:
                     item["note"] = "\n".join(filter(None, (item["note"], item["detail"])))
-        return 200, {"items": results, "revision": self.classifier.revision}
+        return 200, {"items": results, "revision": revision}

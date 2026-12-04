@@ -6,7 +6,7 @@ import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 DEPARTMENTS = (
@@ -68,8 +68,7 @@ class Classifier:
     def __init__(self, store, key, model):
         self.store = store
         self.key = key
-        self.model = model
-        self.revision = "2:" + (model if key else "rules")
+        self.default_model = model
         self.pending = set()
         self.lock = Lock()
         self.worker = ThreadPoolExecutor(max_workers=1) if key else None
@@ -81,12 +80,67 @@ class Classifier:
                 expires_at INTEGER NOT NULL,
                 PRIMARY KEY (raw, revision)
             )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS classification_settings (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                model TEXT NOT NULL
+            )""")
+
+    def selected_model(self):
+        with self.store.db() as db:
+            row = db.execute("SELECT model FROM classification_settings WHERE singleton = 1").fetchone()
+        return row[0] if row else self.default_model
+
+    def revision_for(self, model):
+        return "2:" + (model if self.key else "rules")
+
+    def available_models(self):
+        url = "https://openrouter.ai/api/v1/models?output_modalities=decisions"
+        with build_opener(NoRedirect).open(url, timeout=2) as response:
+            data = json.loads(response.read(512 * 1024))["data"]
+        return {
+            item["id"]: item["name"]
+            for item in data
+            if "decisions" in item.get("architecture", {}).get("output_modalities", [])
+            and re.fullmatch(r"[A-Za-z0-9~_.-]+/[A-Za-z0-9_.:-]+", item["id"])
+        }
+
+    def settings(self, payload):
+        catalog_problem = False
+        try:
+            choices = self.available_models()
+        except (URLError, OSError, KeyError, ValueError, TypeError):
+            choices = {}
+            catalog_problem = True
+        current = self.selected_model()
+        if "model" in payload:
+            selected = payload["model"]
+            if selected is None or selected == self.default_model:
+                with self.store.db() as db:
+                    db.execute("DELETE FROM classification_settings WHERE singleton = 1")
+                current = self.default_model
+            elif isinstance(selected, str) and (selected in choices or selected == current):
+                with self.store.db() as db:
+                    db.execute("INSERT INTO classification_settings VALUES (1, ?) "
+                               "ON CONFLICT(singleton) DO UPDATE SET model = excluded.model", (selected,))
+                current = selected
+            else:
+                return (503 if catalog_problem else 400), {"error": "model_unavailable"}
+        choices.setdefault(current, current)
+        choices.setdefault(self.default_model, self.default_model)
+        models = [
+            {"id": name, "name": label, "provider": name.split("/", 1)[0]}
+            for name, label in sorted(choices.items())
+        ]
+        return 200, {"model": current, "defaultModel": self.default_model, "models": models,
+                     "catalogUnavailable": catalog_problem}
 
     def close(self):
         if self.worker:
             self.worker.shutdown(wait=False, cancel_futures=True)
 
     def classify(self, titles, now):
+        model = self.selected_model()
+        revision = self.revision_for(model)
         results = []
         with self.store.db() as db:
             for title in titles:
@@ -96,14 +150,14 @@ class Classifier:
                     continue
                 cached = db.execute(
                     "SELECT result FROM mobile_labels WHERE raw = ? AND revision = ? AND expires_at > ?",
-                    (title, self.revision, now),
+                    (title, revision, now),
                 ).fetchone()
                 if cached:
                     results.append(json.loads(cached[0]))
                 else:
-                    self.schedule(title, fallback)
+                    self.schedule(title, fallback, model, revision)
                     results.append(dict(fallback, pending=True))
-        return results
+        return results, revision
 
     @staticmethod
     def needs_model(item):
@@ -111,17 +165,18 @@ class Classifier:
             not (item["quantity"] or item["note"] or item["detail"]) and len(item["title"].split()) >= 3
         )
 
-    def schedule(self, title, fallback):
+    def schedule(self, title, fallback, model, revision):
+        pending_key = (title, revision)
         with self.lock:
-            if title in self.pending or len(self.pending) >= 16:
+            if pending_key in self.pending or len(self.pending) >= 16:
                 return
-            self.pending.add(title)
-            self.worker.submit(self.resolve, title, fallback)
+            self.pending.add(pending_key)
+            self.worker.submit(self.resolve, title, fallback, model, revision)
 
-    def resolve(self, raw, fallback):
+    def resolve(self, raw, fallback, model, revision):
         try:
             try:
-                result = self.infer(fallback)
+                result = self.infer(fallback, model)
                 ttl = 86400 * 30
             except (URLError, OSError, ValueError, KeyError, TypeError, AttributeError):
                 result = dict(fallback, pending=True)
@@ -131,24 +186,25 @@ class Classifier:
                 db.execute("DELETE FROM mobile_labels WHERE expires_at <= ?", (now,))
                 db.execute(
                     "INSERT OR REPLACE INTO mobile_labels VALUES (?, ?, ?, ?)",
-                    (raw, self.revision, json.dumps(result), now + ttl),
+                    (raw, revision, json.dumps(result), now + ttl),
                 )
         except sqlite3.Error:
             pass
         finally:
             with self.lock:
-                self.pending.discard(raw)
+                self.pending.discard((raw, revision))
 
-    def openrouter(self, route, payload):
+    def openrouter(self, route, payload, model):
         request = Request(
             "https://openrouter.ai/api/alpha/" + route,
-            data=json.dumps(dict(payload, model=self.model)).encode(),
+            data=json.dumps(dict(payload, model=model)).encode(),
             headers={"Authorization": "Bearer " + self.key, "Content-Type": "application/json"},
         )
         with build_opener(NoRedirect).open(request, timeout=5) as response:
             return json.loads(response.read(65536))
 
-    def infer(self, item):
+    def infer(self, item, model=None):
+        model = model or self.selected_model()
         title = item["title"]
         result = dict(item)
         questions = {"group": {
@@ -162,7 +218,7 @@ class Classifier:
                              "note": "Есть дополнительное примечание", "both": "Есть количество и примечание"},
                 "instructions": "Классифицируйте остаток строки покупки после названия. Жирность и бренд являются частью названия.",
             }
-        answers = self.openrouter("decisions", {"state": title, "questions": questions})["answers"]
+        answers = self.openrouter("decisions", {"state": title, "questions": questions}, model)["answers"]
         group = answers["group"]
         choice = group.get("choice")
         if choice in GROUP_CHOICES and group.get("probabilities", {}).get(choice, 0) >= CONFIDENCE:
@@ -181,7 +237,13 @@ class Classifier:
             fields["note"] = {"type": "text", "instructions": "Дословное примечание после названия товара."}
         if not fields:
             return result
-        extraction = self.openrouter("extractions", {"state": title, "fields": fields})["answers"]
+        try:
+            extraction = self.openrouter("extractions", {"state": title, "fields": fields}, model)["answers"]
+        except HTTPError as error:
+            if error.code in (400, 404, 422):
+                # Some decision models can classify a suffix but do not support Extractions.
+                return result
+            raise
         spans = []
         for field in fields:
             value = extraction[field]

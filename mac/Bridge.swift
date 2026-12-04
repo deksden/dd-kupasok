@@ -63,7 +63,9 @@ final class Bridge {
     private let store = EKEventStore()
     private let config: Configuration
     private let api: KupasokAPI
+    private let sections: SectionSync
     private let receiptsURL: URL
+    private(set) var sectionsProblem: String?
 
     init(configURL: URL) throws {
         let config = try Configuration.load(from: configURL)
@@ -74,7 +76,10 @@ final class Bridge {
         }
         self.config = config
         receiptsURL = configURL.deletingLastPathComponent().appending(path: "receipts.json")
-        api = KupasokAPI(server: config.server)
+        let transport = KupasokAPI(server: config.server)
+        api = transport
+        sections = SectionSync(api: MobileAPI(transport: transport), token: config.token,
+                               receiptsURL: configURL.deletingLastPathComponent().appending(path: "sections.json"))
     }
 
     func authorize() async throws {
@@ -125,6 +130,11 @@ final class Bridge {
 
     func issuePairingCode() async throws -> KupasokAPI.PairingCode {
         try await api.issuePairingCode(bridgeToken: config.token)
+    }
+
+    func classificationSettings(model: String?) async throws -> ClassificationSettings {
+        let body = try JSONEncoder().encode(model.map { ["model": $0] } ?? [:])
+        return try await api.post("kupasok/mobile/v1/classification/settings", token: config.token, body: body)
     }
 
     func shoppingModel(defaults: UserDefaults) -> ShoppingModel {
@@ -230,6 +240,12 @@ final class Bridge {
                 if let id = UUID(uuidString: key) { receipts.removeValue(forKey: id) }
             }
             try saveReceipts(receipts)
+        }
+        do {
+            try await sections.run(listID: config.listID, reminders: current)
+            sectionsProblem = nil
+        } catch {
+            sectionsProblem = "Не удалось обновить разделы в «Напоминаниях»."
         }
         return applied.count
     }

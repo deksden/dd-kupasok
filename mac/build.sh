@@ -17,7 +17,10 @@ for size in 16 32 128 256 512; do
     --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
 /usr/bin/iconutil -c icns "$iconset" -o "$bundle/Contents/Resources/Kupasok.icns"
+/usr/bin/clang -fobjc-arc -O2 -mmacosx-version-min=14.0 \
+  -c "$repo/mac/ReminderSections.m" -o "$stage/ReminderSections.o"
 /usr/bin/swiftc -swift-version 5 -target "$(uname -m)-apple-macosx14.0" -parse-as-library -O \
+  -import-objc-header "$repo/mac/ReminderSections.h" "$stage/ReminderSections.o" \
   "$repo/mac/"*.swift "$repo/shared/swift/"*.swift \
   -o "$bundle/Contents/MacOS/KupasokBridge"
 /usr/bin/codesign --force --sign "${KUPASOK_SIGN_IDENTITY:--}" "$bundle"

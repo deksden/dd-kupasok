@@ -6,6 +6,7 @@ final class SyncModel: ObservableObject {
     @Published private(set) var shopping: ShoppingModel?
     @Published private(set) var lastSync: Date?
     @Published private(set) var problem: String?
+    @Published private(set) var sectionsProblem: String?
     @Published private(set) var isSyncing = false
 
     private let configURL: URL
@@ -25,6 +26,8 @@ final class SyncModel: ObservableObject {
                 self.bridge = bridge
                 if requestAccess { try await bridge.authorize() }
                 let count = try await bridge.synchronize()
+                if let issue = bridge.sectionsProblem, sectionsProblem != issue { report(issue) }
+                sectionsProblem = bridge.sectionsProblem
                 if lastSync == nil || count > 0 || problem != nil {
                     print("Купасок: синхронизация выполнена. Применено команд: \(count).")
                 }
@@ -47,6 +50,17 @@ final class SyncModel: ObservableObject {
         let bridge = try self.bridge ?? Bridge(configURL: configURL)
         self.bridge = bridge
         return try await bridge.issuePairingCode()
+    }
+
+    func classificationSettings(model: String?) async throws -> ClassificationSettings {
+        let bridge = try self.bridge ?? Bridge(configURL: configURL)
+        self.bridge = bridge
+        let settings = try await bridge.classificationSettings(model: model)
+        if model != nil {
+            await shopping?.reload()
+            syncNow()
+        }
+        return settings
     }
 
     func prepareShopping() {
@@ -91,6 +105,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private let showOnLaunch: Bool
     private var statusItem: NSStatusItem?
     private var window: NSWindow?
+    private var settingsWindow: NSWindow?
     private var timer: Timer?
     private let status = NSMenuItem()
     private let sync = NSMenuItem(title: "Синхронизировать сейчас", action: #selector(syncNow), keyEquivalent: "r")
@@ -118,6 +133,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         sync.target = self
         menu.addItem(sync)
         menu.addItem(menuItem("Подключить iPhone…", #selector(pairPhone), key: ""))
+        menu.addItem(menuItem("Настройки…", #selector(openSettings), key: ","))
         menu.addItem(.separator())
         menu.addItem(menuItem("Выйти из Купаска", #selector(quit), key: "q"))
         item.menu = menu
@@ -160,7 +176,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             )
             listWindow.title = "Купасок"
             listWindow.contentMinSize = NSSize(width: 360, height: 320)
-            listWindow.contentView = NSHostingView(rootView: ShoppingListView(model: model))
+            listWindow.contentView = NSHostingView(rootView: ShoppingListView(model: model, openSettings: openSettings))
             listWindow.isReleasedWhenClosed = false
             if !listWindow.setFrameUsingName("Kupasok List") { listWindow.center() }
             listWindow.setFrameAutosaveName("Kupasok List")
@@ -172,6 +188,20 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
     @objc private func syncNow() { model.syncNow(requestAccess: true) }
+    @objc private func openSettings() {
+        if settingsWindow == nil {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 225),
+                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.title = "Настройки Купаска"
+            window.isReleasedWhenClosed = false
+            window.contentViewController = NSHostingController(rootView: ClassificationSettingsView(sync: model))
+            window.center()
+            settingsWindow = window
+        }
+        NSApp.activate()
+        settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
     @objc private func pairPhone() {
         Task {
             let alert = NSAlert()

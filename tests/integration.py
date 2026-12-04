@@ -102,6 +102,37 @@ class ShoppingFlow(unittest.TestCase):
         self.assertEqual(decorated("Сок 1,5 л — без сахара")["note"], "без сахара")
         self.assertEqual(decorated("Гель для посуды")["groupID"], "household")
 
+    def test_classification_settings_owner_only_and_persistent(self):
+        prefix = "mobile/v1/"
+        route = prefix + "classification/settings"
+        _, pairing = self.post(prefix + "pairing/issue", {}, BRIDGE)
+        _, session = self.post(prefix + "pairing/redeem", {"code": pairing["code"]})
+        self.assertEqual(self.post(route, {}, session["token"])[0], 401)
+        model = "typesafe/jev-fixture"
+        with patch("classification.Classifier.available_models", return_value={model: "Jev"}):
+            status, initial = self.post(route, {}, BRIDGE)
+            self.assertEqual(status, 200)
+            self.assertEqual(initial["model"], initial["defaultModel"])
+            self.assertEqual(self.post(route, {"model": "invalid"}, BRIDGE)[0], 400)
+            self.assertEqual(self.post(route, {"model": model}, BRIDGE)[1]["model"], model)
+            self.stop()
+            self.start()
+            self.assertEqual(self.post(route, {}, BRIDGE)[1]["model"], model)
+            self.assertEqual(self.post(route, {"model": None}, BRIDGE)[1]["model"], initial["defaultModel"])
+
+    def test_extraction_optional_for_decision_models(self):
+        classifier = self.server.mobile.classifier
+        decision = {"answers": {
+            "group": {"choice": "dairy", "probabilities": {"dairy": 0.98}},
+            "suffix": {"probabilities": {"name": 0.1, "quantity": 0.9}},
+        }}
+        not_supported = HTTPError("", 400, "unsupported model", None, None)
+        with patch.object(classifier, "openrouter", side_effect=[decision, not_supported]) as router:
+            result = classifier.infer(decorated("Творожки три пачки"), "typesafe/jev-fixture")
+        self.assertEqual(result["groupID"], "dairy")
+        self.assertNotIn("pending", result)
+        self.assertEqual([call.args[-1] for call in router.call_args_list], ["typesafe/jev-fixture"] * 2)
+
     def test_colon_detail_and_title_commas(self):
         prefix = "mobile/v1/"
         _, issued = self.post(prefix + "pairing/issue", {}, BRIDGE)

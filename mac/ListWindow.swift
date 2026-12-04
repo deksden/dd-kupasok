@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ShoppingListView: View {
     @ObservedObject var model: SyncModel
+    let openSettings: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -30,6 +31,9 @@ struct ShoppingListView: View {
                 } else if let problem = model.problem {
                     Label(problem, systemImage: "exclamationmark.circle")
                         .foregroundStyle(.orange)
+                } else if let problem = model.sectionsProblem {
+                    Label(problem, systemImage: "exclamationmark.circle")
+                        .foregroundStyle(.orange)
                 }
                 Text(model.syncSummary)
                     .foregroundStyle(.secondary)
@@ -37,6 +41,13 @@ struct ShoppingListView: View {
             .font(.callout)
             .accessibilityElement(children: .combine)
             Spacer(minLength: 0)
+            Button(action: openSettings) {
+                Image(systemName: "gearshape")
+                    .frame(width: 20)
+            }
+            .keyboardShortcut(",", modifiers: .command)
+            .accessibilityLabel("Настройки")
+            .help("Настройки")
             Button {
                 model.syncNow(requestAccess: true)
             } label: {
