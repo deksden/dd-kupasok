@@ -84,6 +84,10 @@ class Classifier:
                 singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
                 model TEXT NOT NULL
             )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS classification_catalog (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                models TEXT NOT NULL
+            )""")
 
     def selected_model(self):
         with self.store.db() as db:
@@ -102,15 +106,24 @@ class Classifier:
             for item in data
             if "decisions" in item.get("architecture", {}).get("output_modalities", [])
             and re.fullmatch(r"[A-Za-z0-9~_.-]+/[A-Za-z0-9_.:-]+", item["id"])
+            and isinstance(item["name"], str) and item["name"].strip()
         }
 
     def settings(self, payload):
         catalog_problem = False
         try:
             choices = self.available_models()
-        except (URLError, OSError, KeyError, ValueError, TypeError):
-            choices = {}
+            if not choices:
+                raise ValueError("Empty OpenRouter Decisions catalog")
+        except (URLError, OSError, KeyError, ValueError, TypeError, AttributeError):
             catalog_problem = True
+            with self.store.db() as db:
+                row = db.execute("SELECT models FROM classification_catalog WHERE singleton = 1").fetchone()
+            choices = json.loads(row[0]) if row else {}
+        else:
+            with self.store.db() as db:
+                db.execute("INSERT INTO classification_catalog VALUES (1, ?) "
+                           "ON CONFLICT(singleton) DO UPDATE SET models = excluded.models", (json.dumps(choices),))
         current = self.selected_model()
         if "model" in payload:
             selected = payload["model"]

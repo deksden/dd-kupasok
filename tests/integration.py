@@ -7,7 +7,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from kupasok import FRESH_FOR, make_server
@@ -119,6 +119,44 @@ class ShoppingFlow(unittest.TestCase):
             self.start()
             self.assertEqual(self.post(route, {}, BRIDGE)[1]["model"], model)
             self.assertEqual(self.post(route, {"model": None}, BRIDGE)[1]["model"], initial["defaultModel"])
+
+    def test_classification_catalog_uses_last_successful_fetch(self):
+        route = "mobile/v1/classification/settings"
+        model = "typesafe/jev-fixture"
+        other = "liquid/fixture"
+        remote_catalog = "classification.Classifier.available_models"
+        with patch(remote_catalog, side_effect=URLError("offline")):
+            status, initial = self.post(route, {}, BRIDGE)
+            self.assertEqual(status, 200)
+            self.assertTrue(initial["catalogUnavailable"])
+            self.assertEqual([item["id"] for item in initial["models"]], [initial["defaultModel"]])
+        with patch(remote_catalog, return_value={model: "Jev", other: "Liquid"}):
+            status, online = self.post(route, {}, BRIDGE)
+            self.assertEqual(status, 200)
+            self.assertFalse(online["catalogUnavailable"])
+        self.stop()
+        self.start()
+        with patch(remote_catalog, side_effect=URLError("offline")):
+            status, offline = self.post(route, {"model": model}, BRIDGE)
+            self.assertEqual(status, 200)
+            self.assertEqual(offline["model"], model)
+            self.assertTrue(offline["catalogUnavailable"])
+            self.assertEqual(offline["models"], online["models"])
+        with patch(remote_catalog, return_value={}):
+            status, empty = self.post(route, {}, BRIDGE)
+            self.assertEqual(status, 200)
+            self.assertTrue(empty["catalogUnavailable"])
+            self.assertEqual(empty["models"], online["models"])
+        with patch(remote_catalog, return_value={model: "Updated Jev"}):
+            status, fresh = self.post(route, {}, BRIDGE)
+            self.assertEqual(status, 200)
+            self.assertFalse(fresh["catalogUnavailable"])
+        with patch(remote_catalog, side_effect=URLError("offline")):
+            status, cached = self.post(route, {}, BRIDGE)
+            self.assertEqual(status, 200)
+            self.assertEqual(cached["models"], fresh["models"])
+            self.assertEqual({item["id"]: item["name"] for item in cached["models"]}[model], "Updated Jev")
+            self.assertNotIn(other, {item["id"] for item in cached["models"]})
 
     def test_extraction_optional_for_decision_models(self):
         classifier = self.server.mobile.classifier
