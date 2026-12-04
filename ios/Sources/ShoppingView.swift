@@ -2,11 +2,15 @@ import EventKit
 import SwiftUI
 
 struct ShoppingView: View {
+    private struct Editor: Identifiable {
+        let item: ShoppingReminder?
+        var id: String { item?.id ?? "new" }
+    }
+
     @Bindable var model: ShoppingModel
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
-    @State private var showEditor = false
-    @State private var editing: ShoppingReminder?
+    @State private var presentedEditor: Editor?
     @State private var editorProblem: String?
     @State private var showConnection = false
     @State private var draft = ""
@@ -38,8 +42,8 @@ struct ShoppingView: View {
             }
         }
         .sheet(isPresented: $showConnection) { ConnectionView(model: model) }
-        .sheet(isPresented: $showEditor) { editor }
-        .alert("Купасок", isPresented: Binding(get: { !showEditor && model.error != nil }, set: { if !$0 { model.error = nil } })) {
+        .sheet(item: $presentedEditor) { editor($0.item) }
+        .alert("Купасок", isPresented: Binding(get: { presentedEditor == nil && model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button("Закрыть", role: .cancel) { model.error = nil }
         } message: {
             Text(model.error ?? "")
@@ -199,13 +203,13 @@ struct ShoppingView: View {
                      blue: Double(rgb & 255) / 255)
     }
 
-    private var editor: some View {
+    private func editor(_ editing: ShoppingReminder?) -> some View {
         NavigationStack {
             Form {
                 TextField("Например, молоко 2 бут", text: $draft)
                     .accessibilityLabel("Покупка")
                     .submitLabel(.done)
-                    .onSubmit(saveDraft)
+                    .onSubmit { saveDraft(editing) }
                     .disabled(saving)
                 if let editorProblem {
                     Text(editorProblem).foregroundStyle(.secondary)
@@ -215,11 +219,12 @@ struct ShoppingView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Отмена") { showEditor = false }
+                    Button("Отмена") { presentedEditor = nil }
                         .disabled(saving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(editing == nil ? "Добавить" : "Сохранить", action: saveDraft).disabled(!canSave)
+                    Button(editing == nil ? "Добавить" : "Сохранить") { saveDraft(editing) }
+                        .disabled(!canSave)
                 }
             }
         }
@@ -232,13 +237,12 @@ struct ShoppingView: View {
     }
 
     private func openEditor(_ item: ShoppingReminder? = nil) {
-        editing = item
         draft = item?.title ?? ""
         editorProblem = nil
-        showEditor = true
+        presentedEditor = Editor(item: item)
     }
 
-    private func saveDraft() {
+    private func saveDraft(_ editing: ShoppingReminder?) {
         guard canSave else { return }
         saving = true
         editorProblem = nil
@@ -251,7 +255,7 @@ struct ShoppingView: View {
                 saved = await model.add(draft)
             }
             if saved {
-                showEditor = false
+                presentedEditor = nil
             } else {
                 editorProblem = model.error ?? "Покупка больше недоступна."
                 model.error = nil

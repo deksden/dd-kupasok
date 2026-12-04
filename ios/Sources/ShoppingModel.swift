@@ -111,8 +111,8 @@ final class ShoppingModel {
         let monitor = NWPathMonitor()
         let (updates, continuation) = AsyncStream.makeStream(of: Bool.self, bufferingPolicy: .bufferingNewest(1))
         monitor.pathUpdateHandler = { @Sendable path in continuation.yield(path.status == .satisfied) }
-        continuation.onTermination = { _ in monitor.cancel() }
         monitor.start(queue: DispatchQueue(label: "kupasok.connectivity"))
+        defer { monitor.cancel() }
         var online: Bool?
         for await connected in updates {
             if online == false, connected { updateLabels() }
