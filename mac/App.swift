@@ -3,7 +3,7 @@ import SwiftUI
 
 @MainActor
 final class SyncModel: ObservableObject {
-    @Published private(set) var items: [ShoppingItem]?
+    @Published private(set) var shopping: ShoppingModel?
     @Published private(set) var lastSync: Date?
     @Published private(set) var problem: String?
     @Published private(set) var isSyncing = false
@@ -24,9 +24,7 @@ final class SyncModel: ObservableObject {
                 let bridge = try self.bridge ?? Bridge(configURL: configURL)
                 self.bridge = bridge
                 if requestAccess { try await bridge.authorize() }
-                let count = try await bridge.synchronize { localItems in
-                    if items != localItems { items = localItems }
-                }
+                let count = try await bridge.synchronize()
                 if lastSync == nil || count > 0 || problem != nil {
                     print("Купасок: синхронизация выполнена. Применено команд: \(count).")
                 }
@@ -49,6 +47,17 @@ final class SyncModel: ObservableObject {
         let bridge = try self.bridge ?? Bridge(configURL: configURL)
         self.bridge = bridge
         return try await bridge.issuePairingCode()
+    }
+
+    func prepareShopping() {
+        guard shopping == nil else { return }
+        do {
+            let bridge = try self.bridge ?? Bridge(configURL: configURL)
+            self.bridge = bridge
+            shopping = bridge.shoppingModel(defaults: .standard)
+        } catch {
+            problem = syncErrorMessage(error)
+        }
     }
 }
 
@@ -142,6 +151,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
     @objc private func openList() {
+        model.prepareShopping()
         if window == nil {
             let listWindow = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 440, height: 480),

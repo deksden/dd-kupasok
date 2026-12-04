@@ -5,64 +5,20 @@ struct ShoppingListView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-            Divider()
-            shoppingList
+            purchases
             Divider()
             footer
         }
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    private var header: some View {
-        HStack(spacing: 14) {
-            Image(systemName: "basket")
-                .font(.system(size: 22, weight: .medium))
-                .foregroundStyle(.teal)
-                .frame(width: 45, height: 45)
-                .background(.teal.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(listTitle)
-                    .font(.system(.title, design: .default, weight: .semibold))
-                    .accessibilityAddTraits(.isHeader)
-                Text("Локальный список из «Напоминаний»")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 16)
-    }
-
     @ViewBuilder
-    private var shoppingList: some View {
-        if let items = model.items, !items.isEmpty {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(items) { item in
-                        HStack(alignment: .firstTextBaseline, spacing: 12) {
-                            Image(systemName: "circle.fill")
-                                .font(.system(size: 5))
-                                .foregroundStyle(.tertiary)
-                                .accessibilityHidden(true)
-                            Text(item.title)
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(.vertical, 11)
-                        Divider()
-                    }
-                }
-                .padding(.horizontal, 22)
-            }
-            .accessibilityLabel("Покупки")
+    private var purchases: some View {
+        if let shopping = model.shopping {
+            MacPurchasesView(model: shopping)
         } else {
-            Text(model.items == nil ? "Ожидание списка" : "Покупок пока нет")
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(20)
+            ContentUnavailableView("Список недоступен", systemImage: "basket",
+                                   description: Text(model.problem ?? "Откройте окно снова после настройки Купаска."))
         }
     }
 

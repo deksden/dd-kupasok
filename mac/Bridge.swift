@@ -25,11 +25,6 @@ struct Configuration: Decodable {
     }
 }
 
-struct ShoppingItem: Identifiable, Equatable {
-    let id: String
-    let title: String
-}
-
 private struct Command: Decodable {
     let id: String
     let title: String
@@ -132,13 +127,18 @@ final class Bridge {
         try await api.issuePairingCode(bridgeToken: config.token)
     }
 
-    private func openItems(_ reminders: [EKReminder]) -> [ShoppingItem] {
+    func shoppingModel(defaults: UserDefaults) -> ShoppingModel {
+        ShoppingModel(store: ReminderStore(sourceType: nil), api: MobileAPI(transport: api), defaults: defaults,
+                      fixedListID: config.listID, bridgeToken: config.token)
+    }
+
+    private func openItems(_ reminders: [EKReminder]) -> [String] {
         reminders.filter { !$0.isCompleted }
             .sorted { ($0.creationDate ?? .distantPast, $0.calendarItemIdentifier) <
                       ($1.creationDate ?? .distantPast, $1.calendarItemIdentifier) }
             .compactMap { reminder in
                 guard let title = reminder.title, !title.isEmpty else { return nil }
-                return ShoppingItem(id: reminder.calendarItemIdentifier, title: title)
+                return title
             }
     }
 
@@ -178,7 +178,7 @@ final class Bridge {
     }
 
     @discardableResult
-    func synchronize(showLocalItems: ([ShoppingItem]) -> Void = { _ in }) async throws -> Int {
+    func synchronize() async throws -> Int {
         guard EKEventStore.authorizationStatus(for: .reminder) == .fullAccess else {
             throw BridgeError.permission
         }
@@ -186,7 +186,6 @@ final class Bridge {
         let list = try target()
         let previous = try await reminders(in: list)
         let previousItems = openItems(previous)
-        showLocalItems(previousItems)
         var receipts = try readReceipts()
         try migrateLegacyNotes(in: previous, receipts: &receipts)
         let pull: Pull = try await post("pull", body: Data("{}".utf8))
@@ -222,8 +221,7 @@ final class Bridge {
                   current.contains(where: receipt.matches) else { throw BridgeError.readFailed }
         }
         let items = pull.commands.isEmpty ? previousItems : openItems(current)
-        showLocalItems(items)
-        let titles = items.map { String(String.UnicodeScalarView($0.title.unicodeScalars.prefix(180))) }
+        let titles = items.map { String(String.UnicodeScalarView($0.unicodeScalars.prefix(180))) }
         let body = try JSONEncoder().encode(Snapshot(items: titles, applied: applied))
         let ack: Acknowledgment = try await post("push", body: body)
         guard ack.ok else { throw BridgeError.serverRejected }

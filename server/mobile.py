@@ -103,14 +103,15 @@ class Mobile:
                 return 429, {"error": "too_many_attempts"}
             return (200, result) if result else (401, DENIED)
 
-        if not re.fullmatch(r"kp1_[A-Za-z0-9_-]{43}", token):
+        is_bridge = path in {"groups", "classify"} and bool(token) and hmac.compare_digest(token, bridge_token)
+        if not is_bridge and not re.fullmatch(r"kp1_[A-Za-z0-9_-]{43}", token):
             return 401, DENIED
         token_hash = digest(token)
         with self.store.db() as db:
             if path == "logout":
                 db.execute("DELETE FROM mobile_device WHERE hash = ?", (token_hash,))
                 return 200, {"ok": True}
-            if not db.execute(
+            if not is_bridge and not db.execute(
                 "SELECT 1 FROM mobile_device WHERE hash = ? AND expires_at > ?", (token_hash, now)
             ).fetchone():
                 return 401, DENIED

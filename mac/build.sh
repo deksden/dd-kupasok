@@ -18,7 +18,7 @@ for size in 16 32 128 256 512; do
 done
 /usr/bin/iconutil -c icns "$iconset" -o "$bundle/Contents/Resources/Kupasok.icns"
 /usr/bin/swiftc -swift-version 5 -target "$(uname -m)-apple-macosx14.0" -parse-as-library -O \
-  "$repo/mac/Bridge.swift" "$repo/mac/App.swift" "$repo/mac/ListWindow.swift" "$repo/shared/swift/KupasokAPI.swift" \
+  "$repo/mac/"*.swift "$repo/shared/swift/"*.swift \
   -o "$bundle/Contents/MacOS/KupasokBridge"
 /usr/bin/codesign --force --sign "${KUPASOK_SIGN_IDENTITY:--}" "$bundle"
 /usr/bin/codesign --verify "$bundle"

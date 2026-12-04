@@ -22,9 +22,9 @@ final class ReminderStore {
 
     private let store = EKEventStore()
     private let title: String
-    private let sourceType: EKSourceType
+    private let sourceType: EKSourceType?
 
-    init(title: String = "Купить", sourceType: EKSourceType = .calDAV) {
+    init(title: String = "Купить", sourceType: EKSourceType? = .calDAV) {
         self.title = title
         self.sourceType = sourceType
     }
@@ -38,7 +38,8 @@ final class ReminderStore {
     func choices() -> [ListChoice] {
         guard authorization == .fullAccess else { return [] }
         return store.calendars(for: .reminder)
-            .filter { $0.title == title && $0.allowsContentModifications && $0.source.sourceType == sourceType }
+            .filter { $0.title == title && $0.allowsContentModifications
+                && (sourceType == nil || $0.source.sourceType == sourceType) }
             .map { ListChoice(id: $0.calendarIdentifier, source: $0.source.title) }
     }
 

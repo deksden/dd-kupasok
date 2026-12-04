@@ -37,20 +37,23 @@ final class ShoppingModel {
 
     private let store: ReminderStore
     private let api: MobileAPI
-    private let credential: DeviceCredential
+    private let credential: DeviceCredential?
     private let defaults: UserDefaults
+    private let fixedListID: String?
     private var token: String?
     private var labelTask: Task<Void, Never>?
     private var readVersion = 0
 
-    init(store: ReminderStore, api: MobileAPI, credential: DeviceCredential, defaults: UserDefaults) {
+    init(store: ReminderStore, api: MobileAPI, credential: DeviceCredential? = nil, defaults: UserDefaults,
+         fixedListID: String? = nil, bridgeToken: String? = nil) {
         self.store = store
         self.api = api
         self.credential = credential
         self.defaults = defaults
+        self.fixedListID = fixedListID
         showBought = defaults.bool(forKey: "showBought")
-        listID = defaults.string(forKey: "listID")
-        token = credential.read()
+        listID = fixedListID ?? defaults.string(forKey: "listID")
+        token = bridgeToken ?? credential?.read()
         connected = token != nil
         if connected, let data = defaults.data(forKey: "labels"),
            let cache = try? JSONDecoder().decode(Cache.self, from: data) {
@@ -83,6 +86,18 @@ final class ShoppingModel {
     }
 
     var visiblePurchases: [ShoppingReminder] { active + (showBought ? bought : []) }
+
+    var sections: [ShoppingSection] {
+        let groups = catalog?.groups ?? [ShoppingSection.unclassified]
+        let known = Set(groups.map(\.id))
+        let grouped = Dictionary(grouping: visiblePurchases) { item in
+            let id = groupID(for: item)
+            return known.contains(id) ? id : ShoppingSection.unclassified.id
+        }
+        return groups.compactMap { group in
+            grouped[group.id].map { ShoppingSection(group: group, items: $0) }
+        }
+    }
 
     func groupID(for item: ShoppingReminder) -> String {
         let placement = placement(for: item)
@@ -138,12 +153,13 @@ final class ShoppingModel {
         let current = readVersion
         authorization = store.authorization
         choices = store.choices()
-        guard let listID, choices.contains(where: { $0.id == listID }) else {
+        guard let listID = fixedListID ?? listID, choices.contains(where: { $0.id == listID }) else {
             reminders = []
             self.listID = nil
             labelTask?.cancel()
             return
         }
+        self.listID = listID
         do {
             let values = try await store.read(listID: listID)
             guard current == readVersion, self.listID == listID else { return }
@@ -165,7 +181,7 @@ final class ShoppingModel {
     }
 
     func select(_ id: String) async {
-        guard choices.contains(where: { $0.id == id }) else { return }
+        guard fixedListID == nil, choices.contains(where: { $0.id == id }) else { return }
         if defaults.string(forKey: "listID") != id {
             reminders = []
             labels = [:]
@@ -249,7 +265,7 @@ final class ShoppingModel {
     }
 
     func connect(code: String) async {
-        guard !connecting else { return }
+        guard let credential, !connecting else { return }
         connecting = true
         defer { connecting = false }
         do {
@@ -279,7 +295,7 @@ final class ShoppingModel {
     }
 
     func disconnect() async {
-        guard let oldToken = token, !connecting else { return }
+        guard let credential, let oldToken = token, !connecting else { return }
         do {
             try credential.clear()
             forgetConnection()
@@ -359,7 +375,7 @@ final class ShoppingModel {
             } catch is CancellationError {
             } catch {
                 guard !Task.isCancelled, self.token == token else { return }
-                if let failure = error as? KupasokAPI.Failure, case .rejected(401) = failure {
+                if let credential, let failure = error as? KupasokAPI.Failure, case .rejected(401) = failure {
                     try? credential.clear()
                     forgetConnection()
                     serverProblem = "Подключите iPhone заново."

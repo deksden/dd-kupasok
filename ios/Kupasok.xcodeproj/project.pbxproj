@@ -9,18 +9,20 @@
 /* Begin PBXBuildFile section */
 		0CC4D2E160BB8A9B5DE16E78 /* Kupasok.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 41392074EA647DDF1E3320A8 /* Kupasok.xcassets */; };
 		21318232643C2B1021DDBF15 /* KupasokAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D579653825D928FBA7199F7 /* KupasokAPI.swift */; };
-		2C8392B159E1D0A6C125F91B /* ReminderStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 617A7946FE8B065F32CA578F /* ReminderStore.swift */; };
+		46CDB1CB8AEE205D7C58AD3D /* ShoppingRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89E593BCAD3F988754F1553C /* ShoppingRow.swift */; };
+		4CECCF1EA6B6787350680F68 /* ReminderStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63C52B04683E8274A216B1AA /* ReminderStore.swift */; };
 		516F0FEDEEEE6E61F89096FF /* ReminderStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5FF2985F57CDCE83A576E91 /* ReminderStoreTests.swift */; };
-		51B5E3B200B1EDF7A662BB2C /* ShoppingReminder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A89A1AD32E1C6334D8AEADA /* ShoppingReminder.swift */; };
-		5BB3E2EF32A703C568ED29E0 /* ShoppingPlacement.swift in Sources */ = {isa = PBXBuildFile; fileRef = 198ED965A838ED3DF746BA52 /* ShoppingPlacement.swift */; };
-		5EFC4907A6C5302D7F885C7A /* DeviceCredential.swift in Sources */ = {isa = PBXBuildFile; fileRef = C52EB5AB04DA8216EC157490 /* DeviceCredential.swift */; };
 		63D4E560B6E28CE460DD32AF /* ShoppingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19D459B3880942E76F95CF37 /* ShoppingView.swift */; };
-		76FC2A35C21CC06690FD7E72 /* MobileAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEBBFC4B57454944CFCF46B0 /* MobileAPI.swift */; };
+		8CBA4BD27812F25EAE6AF4BA /* ShoppingSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = B83DB3B37658BDE2557D5121 /* ShoppingSection.swift */; };
+		A778FF7B81FE05A5DAD39ADA /* ShoppingPlacement.swift in Sources */ = {isa = PBXBuildFile; fileRef = E42CE41CED2D22A8FAF10C37 /* ShoppingPlacement.swift */; };
+		AD7AAFF450043C46A9153B5E /* MobileAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 024C554B414A3B222000E91F /* MobileAPI.swift */; };
 		BBFCA3B68ACDC11763816334 /* ConnectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBB45FCA7C30710A9BDE806C /* ConnectionView.swift */; };
 		C1A8B45A71DFED042C65353F /* KupasokApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A30F9BCFA7E796178728C28 /* KupasokApp.swift */; };
 		D8B1F86B9E704864058C599B /* ShoppingPlacementTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEAD9F682F3F1DC5F9A0B4D1 /* ShoppingPlacementTests.swift */; };
-		E3C105579A3E02BF9A08BBA2 /* ShoppingModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 177E89D055957FBEC1EABD49 /* ShoppingModel.swift */; };
-		E5365C5EB1C0EC9E213D2EB9 /* ShoppingRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70252AEDD92E582DE20FC4B5 /* ShoppingRow.swift */; };
+		E07EF314432F8DAB9EA87542 /* ShoppingEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69A15920A17B7FA7719E346E /* ShoppingEditor.swift */; };
+		EA06474D2818C7FA2C129A80 /* ShoppingReminder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 267BAF5682527F8914E11FBB /* ShoppingReminder.swift */; };
+		FE6DE8178276AA788B7FCDC6 /* DeviceCredential.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBA2DC01E1288E45BCD764D7 /* DeviceCredential.swift */; };
+		FF16D46720A2EFFD39BBEEBB /* ShoppingModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0330B269FD3D813E41B6420 /* ShoppingModel.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -34,22 +36,24 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
-		177E89D055957FBEC1EABD49 /* ShoppingModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShoppingModel.swift; sourceTree = "<group>"; };
-		198ED965A838ED3DF746BA52 /* ShoppingPlacement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShoppingPlacement.swift; sourceTree = "<group>"; };
+		024C554B414A3B222000E91F /* MobileAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileAPI.swift; sourceTree = "<group>"; };
 		19D459B3880942E76F95CF37 /* ShoppingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShoppingView.swift; sourceTree = "<group>"; };
-		3A89A1AD32E1C6334D8AEADA /* ShoppingReminder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShoppingReminder.swift; sourceTree = "<group>"; };
+		267BAF5682527F8914E11FBB /* ShoppingReminder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShoppingReminder.swift; sourceTree = "<group>"; };
 		41392074EA647DDF1E3320A8 /* Kupasok.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Kupasok.xcassets; sourceTree = "<group>"; };
 		4A30F9BCFA7E796178728C28 /* KupasokApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KupasokApp.swift; sourceTree = "<group>"; };
 		5D579653825D928FBA7199F7 /* KupasokAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KupasokAPI.swift; sourceTree = "<group>"; };
-		617A7946FE8B065F32CA578F /* ReminderStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReminderStore.swift; sourceTree = "<group>"; };
-		70252AEDD92E582DE20FC4B5 /* ShoppingRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShoppingRow.swift; sourceTree = "<group>"; };
+		63C52B04683E8274A216B1AA /* ReminderStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReminderStore.swift; sourceTree = "<group>"; };
+		69A15920A17B7FA7719E346E /* ShoppingEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShoppingEditor.swift; sourceTree = "<group>"; };
+		89E593BCAD3F988754F1553C /* ShoppingRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShoppingRow.swift; sourceTree = "<group>"; };
 		8D67C1D1F578315204B59736 /* KupasokTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = KupasokTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A0330B269FD3D813E41B6420 /* ShoppingModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShoppingModel.swift; sourceTree = "<group>"; };
 		B1188058B035184357FCC71E /* Kupasok.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Kupasok.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		C52EB5AB04DA8216EC157490 /* DeviceCredential.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceCredential.swift; sourceTree = "<group>"; };
+		B83DB3B37658BDE2557D5121 /* ShoppingSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShoppingSection.swift; sourceTree = "<group>"; };
+		BBA2DC01E1288E45BCD764D7 /* DeviceCredential.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceCredential.swift; sourceTree = "<group>"; };
 		C5FF2985F57CDCE83A576E91 /* ReminderStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReminderStoreTests.swift; sourceTree = "<group>"; };
 		CBB45FCA7C30710A9BDE806C /* ConnectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionView.swift; sourceTree = "<group>"; };
 		DEAD9F682F3F1DC5F9A0B4D1 /* ShoppingPlacementTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShoppingPlacementTests.swift; sourceTree = "<group>"; };
-		DEBBFC4B57454944CFCF46B0 /* MobileAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileAPI.swift; sourceTree = "<group>"; };
+		E42CE41CED2D22A8FAF10C37 /* ShoppingPlacement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShoppingPlacement.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -65,7 +69,16 @@
 		714B4F5EE05377E184308F68 /* swift */ = {
 			isa = PBXGroup;
 			children = (
+				BBA2DC01E1288E45BCD764D7 /* DeviceCredential.swift */,
 				5D579653825D928FBA7199F7 /* KupasokAPI.swift */,
+				024C554B414A3B222000E91F /* MobileAPI.swift */,
+				63C52B04683E8274A216B1AA /* ReminderStore.swift */,
+				69A15920A17B7FA7719E346E /* ShoppingEditor.swift */,
+				A0330B269FD3D813E41B6420 /* ShoppingModel.swift */,
+				E42CE41CED2D22A8FAF10C37 /* ShoppingPlacement.swift */,
+				267BAF5682527F8914E11FBB /* ShoppingReminder.swift */,
+				89E593BCAD3F988754F1553C /* ShoppingRow.swift */,
+				B83DB3B37658BDE2557D5121 /* ShoppingSection.swift */,
 			);
 			name = swift;
 			path = ../shared/swift;
@@ -75,14 +88,7 @@
 			isa = PBXGroup;
 			children = (
 				CBB45FCA7C30710A9BDE806C /* ConnectionView.swift */,
-				C52EB5AB04DA8216EC157490 /* DeviceCredential.swift */,
 				4A30F9BCFA7E796178728C28 /* KupasokApp.swift */,
-				DEBBFC4B57454944CFCF46B0 /* MobileAPI.swift */,
-				617A7946FE8B065F32CA578F /* ReminderStore.swift */,
-				177E89D055957FBEC1EABD49 /* ShoppingModel.swift */,
-				198ED965A838ED3DF746BA52 /* ShoppingPlacement.swift */,
-				3A89A1AD32E1C6334D8AEADA /* ShoppingReminder.swift */,
-				70252AEDD92E582DE20FC4B5 /* ShoppingRow.swift */,
 				19D459B3880942E76F95CF37 /* ShoppingView.swift */,
 			);
 			path = Sources;
@@ -213,15 +219,17 @@
 			buildActionMask = 2147483647;
 			files = (
 				BBFCA3B68ACDC11763816334 /* ConnectionView.swift in Sources */,
-				5EFC4907A6C5302D7F885C7A /* DeviceCredential.swift in Sources */,
+				FE6DE8178276AA788B7FCDC6 /* DeviceCredential.swift in Sources */,
 				21318232643C2B1021DDBF15 /* KupasokAPI.swift in Sources */,
 				C1A8B45A71DFED042C65353F /* KupasokApp.swift in Sources */,
-				76FC2A35C21CC06690FD7E72 /* MobileAPI.swift in Sources */,
-				2C8392B159E1D0A6C125F91B /* ReminderStore.swift in Sources */,
-				E3C105579A3E02BF9A08BBA2 /* ShoppingModel.swift in Sources */,
-				5BB3E2EF32A703C568ED29E0 /* ShoppingPlacement.swift in Sources */,
-				51B5E3B200B1EDF7A662BB2C /* ShoppingReminder.swift in Sources */,
-				E5365C5EB1C0EC9E213D2EB9 /* ShoppingRow.swift in Sources */,
+				AD7AAFF450043C46A9153B5E /* MobileAPI.swift in Sources */,
+				4CECCF1EA6B6787350680F68 /* ReminderStore.swift in Sources */,
+				E07EF314432F8DAB9EA87542 /* ShoppingEditor.swift in Sources */,
+				FF16D46720A2EFFD39BBEEBB /* ShoppingModel.swift in Sources */,
+				A778FF7B81FE05A5DAD39ADA /* ShoppingPlacement.swift in Sources */,
+				EA06474D2818C7FA2C129A80 /* ShoppingReminder.swift in Sources */,
+				46CDB1CB8AEE205D7C58AD3D /* ShoppingRow.swift in Sources */,
+				8CBA4BD27812F25EAE6AF4BA /* ShoppingSection.swift in Sources */,
 				63D4E560B6E28CE460DD32AF /* ShoppingView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

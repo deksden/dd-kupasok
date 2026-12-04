@@ -66,7 +66,9 @@ class ShoppingFlow(unittest.TestCase):
     def test_mobile_pairing_and_scope(self):
         v1 = "mobile/v1/"
         self.assertEqual(self.post(v1 + "pairing/issue", {}, OWNER)[0], 401)
-        self.assertEqual(self.post(v1 + "groups", {}, BRIDGE)[0], 401)
+        self.assertEqual(self.post(v1 + "groups", {}, BRIDGE)[0], 200)
+        self.assertEqual(self.post(v1 + "groups", {}, OWNER)[0], 401)
+        self.assertEqual(self.post(v1 + "logout", {}, BRIDGE)[0], 401)
         status, pairing = self.post(v1 + "pairing/issue", {}, BRIDGE)
         self.assertEqual(status, 200)
         self.assertRegex(pairing["code"], rf"^[{CODE_ALPHABET}]{{3}}-[{CODE_ALPHABET}]{{3}}$")
@@ -82,6 +84,8 @@ class ShoppingFlow(unittest.TestCase):
         self.assertEqual([row["groupID"] for row in result["items"]], ["dairy", "pantry", "bakery"])
         self.assertEqual(result["items"][0]["quantity"], "2 бут")
         self.assertEqual(result["items"][2]["note"], "без изюма")
+        self.assertEqual(self.post(v1 + "classify", {"titles": ["Молоко 2 бут", "Рис 1 уп", "Хлеб — без изюма"]}, BRIDGE),
+                         (200, result))
         self.assertEqual(self.post(v1 + "classify", {"titles": ["x"] * 25}, token)[0], 400)
         self.stop()
         self.start()
