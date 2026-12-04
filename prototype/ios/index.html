@@ -1,0 +1,548 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Купасок на iPhone</title>
+  <style>
+    html { color-scheme: light dark; }
+    body { margin: 0; background: light-dark(#f5f7f6, #131b18); }
+  </style>
+</head>
+<body>
+<main id="kupasok-iphone-preview">
+  <section class="shop-screen" aria-labelledby="kupasok-iphone-title">
+    <header class="shop-header">
+      <h2 id="kupasok-iphone-title">Купить</h2>
+      <label class="shop-filter">
+        <span>Купленные</span>
+        <input type="checkbox" role="switch" aria-label="Показывать купленные" data-filter>
+      </label>
+      <p>Демонстрационный список</p>
+    </header>
+
+    <div class="shop-groups" data-groups></div>
+    <button type="button" class="shop-add" aria-label="Добавить в список" data-open-add>
+      <span aria-hidden="true">+</span>
+    </button>
+    <div class="shop-announcement" data-announcement role="status" aria-live="polite"></div>
+  </section>
+
+  <dialog class="shop-sheet" aria-labelledby="kupasok-iphone-add-title">
+    <div class="shop-editor">
+      <div class="shop-sheet-header">
+        <h3 id="kupasok-iphone-add-title">Новая покупка</h3>
+        <button type="button" class="shop-cancel" data-cancel>Отмена</button>
+      </div>
+      <label class="shop-input-label">
+        <span>Покупка</span>
+        <input name="purchase" type="text" maxlength="96" placeholder="Например, молоко 2 бут" autocomplete="off" required>
+      </label>
+      <button class="shop-primary" type="button" data-submit disabled>Добавить</button>
+    </div>
+  </dialog>
+
+  <template data-department-template>
+    <section class="shop-department">
+      <ul class="shop-items"></ul>
+    </section>
+  </template>
+
+  <template data-item-template>
+    <li>
+      <label class="shop-item">
+        <input type="checkbox">
+        <span class="shop-item-mark" aria-hidden="true"><span>✓</span></span>
+        <span class="shop-item-copy">
+          <span class="shop-item-title"></span>
+          <span class="shop-item-note" hidden></span>
+        </span>
+        <span class="shop-item-quantity" hidden></span>
+      </label>
+    </li>
+  </template>
+</main>
+
+<style>
+  #kupasok-iphone-preview {
+    color-scheme: light dark;
+    --shop-ink: light-dark(#172724, #edf5f2);
+    --shop-secondary: light-dark(#52635e, #aebfb8);
+    --shop-purchased: light-dark(#5f6c69, #a0b0aa);
+    --shop-background: light-dark(#f3f6f4, #182520);
+    --shop-paper: light-dark(#ffffff, #20312b);
+    --shop-line: light-dark(#dce5e0, #3a5046);
+    --shop-action: light-dark(#195e48, #88dbc0);
+    --shop-on-action: light-dark(#ffffff, #102c23);
+    --shop-hover: light-dark(#eaf2ee, #2b4238);
+    --shop-shadow: light-dark(#132f2422, #060d09a0);
+    --shop-overlay: light-dark(#17272469, #050b08ae);
+    display: grid;
+    justify-items: center;
+    padding: clamp(10px, 3vw, 24px);
+    color: var(--shop-ink);
+    font: 16px/1.35 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+  }
+  #kupasok-iphone-preview *, #kupasok-iphone-preview *::before, #kupasok-iphone-preview *::after { box-sizing: border-box; }
+  #kupasok-iphone-preview button, #kupasok-iphone-preview input { font: inherit; }
+  #kupasok-iphone-preview :focus-visible {
+    outline: 2px solid var(--shop-action);
+    outline-offset: 3px;
+  }
+  #kupasok-iphone-preview .shop-screen {
+    position: relative;
+    width: min(100%, 414px);
+    background: var(--shop-background);
+    border: 1px solid var(--shop-line);
+    border-radius: 30px;
+    overflow: hidden;
+    box-shadow: 0 12px 32px var(--shop-shadow);
+  }
+  #kupasok-iphone-preview .shop-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 8px;
+    row-gap: 2px;
+    align-items: center;
+    padding: 10px 17px 15px;
+  }
+  #kupasok-iphone-preview h2, #kupasok-iphone-preview h3, #kupasok-iphone-preview p { margin: 0; }
+  #kupasok-iphone-preview h2 {
+    color: var(--shop-ink);
+    font: 700 clamp(30px, 9vw, 36px)/1.06 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+    letter-spacing: -.04em;
+  }
+  #kupasok-iphone-preview .shop-header p {
+    grid-column: 1 / -1;
+    color: var(--shop-secondary);
+    font-size: 13px;
+  }
+  #kupasok-iphone-preview .shop-filter {
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--shop-secondary);
+  }
+  #kupasok-iphone-preview .shop-filter input {
+    appearance: none;
+    flex: 0 0 40px;
+    height: 24px;
+    margin: 0;
+    padding: 3px;
+    background: light-dark(#d8e0dd, #4a5c55);
+    border: 0;
+    border-radius: 15px;
+  }
+  #kupasok-iphone-preview .shop-filter input:checked { background: var(--shop-action); }
+  #kupasok-iphone-preview .shop-filter input::after {
+    content: "";
+    display: block;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: light-dark(#fff, #f1f7f4);
+    box-shadow: 0 1px 3px var(--shop-shadow);
+  }
+  #kupasok-iphone-preview .shop-filter input:checked::after {
+    transform: translateX(16px);
+    background: light-dark(#fff, #154332);
+  }
+  #kupasok-iphone-preview .shop-groups {
+    display: grid;
+    gap: 10px;
+    padding: 0 15px 60px;
+  }
+  #kupasok-iphone-preview .shop-department {
+    --aisle-color: light-dark(#485f55, #d0e5da);
+    border-top: 4px solid color-mix(in srgb, var(--aisle-color), var(--shop-paper) 20%);
+    border-radius: 12px;
+    overflow: hidden;
+    background: var(--shop-paper);
+  }
+  #kupasok-iphone-preview [data-department="produce"] { --aisle-color: light-dark(#216a40, #a2deb1); }
+  #kupasok-iphone-preview [data-department="bakery"] { --aisle-color: light-dark(#88450a, #f1ae70); }
+  #kupasok-iphone-preview [data-department="meat"] { --aisle-color: light-dark(#922e50, #e597ad); }
+  #kupasok-iphone-preview [data-department="dairy"] { --aisle-color: light-dark(#236078, #a6d9f0); }
+  #kupasok-iphone-preview [data-department="pantry"] { --aisle-color: light-dark(#765615, #e7c985); }
+  #kupasok-iphone-preview [data-department="frozen"] { --aisle-color: light-dark(#16656b, #9ee6e7); }
+  #kupasok-iphone-preview [data-department="snack"] { --aisle-color: light-dark(#883d6d, #eca9d4); }
+  #kupasok-iphone-preview [data-department="drinks"] { --aisle-color: light-dark(#374782, #b2c2f7); }
+  #kupasok-iphone-preview [data-department="household"] { --aisle-color: light-dark(#64408c, #d9bbf7); }
+  #kupasok-iphone-preview [data-department="pending"],
+  #kupasok-iphone-preview [data-department="uncategorized"] { --aisle-color: light-dark(#586261, #afb9b7); }
+  #kupasok-iphone-preview .shop-purchased-title {
+    padding: 9px 12px 3px;
+    color: var(--shop-secondary);
+    font-size: 13px;
+    font-weight: 650;
+  }
+  #kupasok-iphone-preview [hidden] { display: none !important; }
+  #kupasok-iphone-preview .shop-items { margin: 0; padding: 0; list-style: none; }
+  #kupasok-iphone-preview .shop-items li + li { border-top: 1px solid var(--shop-line); }
+  #kupasok-iphone-preview .shop-item {
+    position: relative;
+    min-height: 45px;
+    padding: 8px 12px;
+    display: grid;
+    grid-template-columns: 21px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 11px;
+    overflow-wrap: anywhere;
+  }
+  #kupasok-iphone-preview .shop-item:has(input:focus-visible) {
+    outline: 2px solid var(--shop-action);
+    outline-offset: -3px;
+  }
+  #kupasok-iphone-preview .shop-item input, #kupasok-iphone-preview .shop-announcement {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: 0;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  #kupasok-iphone-preview .shop-item-mark {
+    display: grid;
+    place-items: center;
+    height: 21px;
+    border: 1.5px solid var(--aisle-color);
+    color: var(--shop-on-action);
+    border-radius: 7px;
+  }
+  #kupasok-iphone-preview .shop-item-copy { grid-column: 2; }
+  #kupasok-iphone-preview .shop-item-title, #kupasok-iphone-preview .shop-item-note { display: block; }
+  #kupasok-iphone-preview .shop-item-note {
+    margin-top: 2px;
+    color: var(--shop-secondary);
+    font-size: 12px;
+  }
+  #kupasok-iphone-preview .shop-item-quantity {
+    grid-column: 3;
+    max-width: 13ch;
+    padding: 3px 7px;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--aisle-color) 12%, var(--shop-paper));
+    color: var(--aisle-color);
+    font-size: 13px;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+  #kupasok-iphone-preview .shop-item-mark span { visibility: hidden; font-size: 14px; line-height: 1; }
+  #kupasok-iphone-preview .shop-item input:checked + .shop-item-mark {
+    background: var(--shop-action);
+    border-color: var(--shop-action);
+  }
+  #kupasok-iphone-preview .shop-item input:checked + .shop-item-mark span { visibility: visible; }
+  #kupasok-iphone-preview .shop-item input:checked ~ .shop-item-copy .shop-item-title {
+    color: var(--shop-purchased);
+    text-decoration: line-through;
+  }
+  #kupasok-iphone-preview .shop-item input:checked ~ .shop-item-quantity { color: var(--shop-purchased); }
+  #kupasok-iphone-preview .shop-empty {
+    padding: 34px 12px;
+    text-align: center;
+    color: var(--shop-secondary);
+  }
+  #kupasok-iphone-preview .shop-add {
+    position: absolute;
+    z-index: 1;
+    inset: auto 15px 14px auto;
+    display: grid;
+    place-items: center;
+    width: 53px;
+    height: 53px;
+    border: 0;
+    border-radius: 50%;
+    color: var(--shop-on-action);
+    background: var(--shop-action);
+    box-shadow: 0 5px 14px var(--shop-shadow);
+  }
+  #kupasok-iphone-preview .shop-add span { font-size: 30px; line-height: 1; }
+  #kupasok-iphone-preview .shop-primary {
+    display: flex;
+    min-height: 46px;
+    width: 100%;
+    padding: 9px 12px;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    border: 0;
+    border-radius: 13px;
+    background: var(--shop-action);
+    color: var(--shop-on-action);
+    font-weight: 650;
+  }
+  #kupasok-iphone-preview .shop-primary:disabled {
+    background: var(--shop-hover);
+    color: var(--shop-secondary);
+  }
+  #kupasok-iphone-preview .shop-sheet {
+    width: min(calc(100% - 32px), 382px);
+    max-width: none;
+    padding: 17px;
+    margin: auto auto 23px;
+    border: 1px solid var(--shop-line);
+    border-radius: 22px;
+    background: var(--shop-paper);
+    color: var(--shop-ink);
+    box-shadow: 0 12px 32px var(--shop-shadow);
+  }
+  #kupasok-iphone-preview .shop-sheet::backdrop { background: var(--shop-overlay); }
+  #kupasok-iphone-preview .shop-editor { display: grid; gap: 15px; }
+  #kupasok-iphone-preview .shop-sheet-header {
+    display: flex;
+    gap: 7px;
+    justify-content: space-between;
+    align-items: center;
+  }
+  #kupasok-iphone-preview .shop-sheet-header h3 { color: var(--shop-ink); font-size: 20px; letter-spacing: -.02em; }
+  #kupasok-iphone-preview .shop-cancel {
+    min-height: 44px;
+    padding: 4px 2px;
+    border: 0;
+    background: transparent;
+    color: var(--shop-action);
+    font-size: 14px;
+  }
+  #kupasok-iphone-preview .shop-input-label { display: grid; gap: 6px; font-size: 13px; color: var(--shop-secondary); }
+  #kupasok-iphone-preview .shop-input-label input {
+    width: 100%;
+    padding: 11px;
+    border: 1px solid var(--shop-line);
+    border-radius: 10px;
+    background: var(--shop-background);
+    color: var(--shop-ink);
+    font-size: 16px;
+  }
+  #kupasok-iphone-preview .shop-input-label input::placeholder { color: var(--shop-secondary); }
+  @media (hover: hover) {
+    #kupasok-iphone-preview .shop-item:hover { background: var(--shop-hover); }
+    #kupasok-iphone-preview .shop-primary:not(:disabled):hover, #kupasok-iphone-preview .shop-add:hover { filter: brightness(1.08); }
+  }
+</style>
+
+<script>
+  (() => {
+    const root = document.getElementById('kupasok-iphone-preview');
+    const sections = root.querySelector('[data-groups]');
+    const filter = root.querySelector('[data-filter]');
+    const listTemplate = root.querySelector('[data-department-template]');
+    const itemTemplate = root.querySelector('[data-item-template]');
+    const live = root.querySelector('[data-announcement]');
+    const addButton = root.querySelector('[data-open-add]');
+    const sheet = root.querySelector('dialog');
+    const field = root.querySelector('input[name="purchase"]');
+    const submit = root.querySelector('[data-submit]');
+    const departments = [
+      ['produce', 'Овощи и фрукты'],
+      ['bakery', 'Хлеб и выпечка'],
+      ['meat', 'Мясо и рыба'],
+      ['dairy', 'Молочное и яйца'],
+      ['pantry', 'Крупы, макароны и бакалея'],
+      ['frozen', 'Заморозка'],
+      ['snack', 'Сладости и снеки'],
+      ['drinks', 'Напитки, чай и кофе'],
+      ['household', 'Бытовая химия и гигиена'],
+      ['pending', 'Определяем отдел'],
+      ['uncategorized', 'Без категории']
+    ];
+    const initial = [
+      { id: 'item-1', name: 'Яблоки 500 г', department: 'produce' },
+      { id: 'item-2', name: 'Хлеб — без изюма', department: 'bakery' },
+      { id: 'item-3', name: 'Филе индейки', department: 'meat' },
+      { id: 'item-4', name: 'Молоко 2 бут', department: 'dairy' },
+      { id: 'item-5', name: 'Рис 1 уп', department: 'pantry' },
+      { id: 'item-6', name: 'Губки для посуды', department: 'household' }
+    ];
+    const storageKey = 'kupisok-ios-prototype-v1';
+    let purchases = [...initial];
+    let boughtOrder = [];
+
+    const number = '(?:[0-9]+(?:[.,][0-9]+)?|[¼½¾])';
+    const units = [
+      'бут(?:ылк[аиу]|ылок)?', 'шт(?:ук[аиу]?)?', 'уп(?:ак(?:овк[аиу]|овок)?)?',
+      'пач(?:к[аиу]|ек)?', 'бан(?:к[аиу]|ок)?', 'пак(?:ет(?:а|ов)?)?',
+      'кг|г|гр|мг|л|мл', 'грамм(?:а|ов)?|килограмм(?:а|ов)?',
+      'литр(?:а|ов)?|миллилитр(?:а|ов)?', 'пар[аы]?'
+    ].join('|');
+    const measure = '(?:(?:' + number + '\\s*[×xх]\\s*)?' + number +
+      '\\s*(?:' + units + ')\\.?|[×xх]\\s*' + number + ')';
+    const amountAtEnd = new RegExp(
+      '^(.+?)[,\\s]+(' + measure + '(?:\\s+' + measure + ')?)' +
+      '(?:[,;]?\\s+((?:без|для|если|лучше|желательно|только|по акции|не брать)(?:\\s+.+)?))?$',
+      'iu'
+    );
+
+    function splitPurchase(raw) {
+      const explicit = /^(.*?)\s+\(([^()]+)\)$/u.exec(raw) ?? /^(.+?)\s+[—–-]\s+(.+)$/u.exec(raw);
+      const line = explicit ? explicit[1].trim() : raw;
+      const match = amountAtEnd.exec(line);
+      const note = [match?.[3], explicit?.[2]].filter(Boolean).map(part => part.trim()).join(' · ');
+      return { title: match?.[1].trim() ?? line, quantity: match?.[2] ?? '', note };
+    }
+
+    // Sample responses illustrate the server's department assignment in this offline mockup.
+    function previewDepartment(name) {
+      const product = name.toLocaleLowerCase('ru').replaceAll('ё', 'е');
+      const samples = [
+        ['household', /для посуды|стиральн|шампун|мыло|зубная паста|туалетная бумага|салфетки|губки/],
+        ['frozen', /заморож|пельмен|мороженое|хинкали/],
+        ['produce', /яблок|яблоко|огур|томат|помидор|банан|груш|карто|морков|авокадо|зелень/],
+        ['bakery', /хлеб|батон|багет|булочк|лаваш|круассан/],
+        ['meat', /мясо|куриц|говядин|фарш|колбас|рыб[ау]|лосос|форел/],
+        ['dairy', /молоко|сыр|яйц|йогурт|кефир|сгущ|актимель|творог|сметан/],
+        ['pantry', /круп|макарон|гречк|мука|сахар|рис|спагетти|овсян|растительн.*масло/],
+        ['snack', /шоколад|конфет|чипс|печенье|вафли/],
+        ['drinks', /сок|кофе|чай|газиров|вода|лимонад/]
+      ];
+      return samples.find(([, terms]) => terms.test(product))?.[0] ?? 'uncategorized';
+    }
+
+    function purchaseSection(key, name, items, bought = false) {
+      const section = listTemplate.content.firstElementChild.cloneNode(true);
+      section.dataset.department = key;
+      section.setAttribute('aria-label', name);
+      const list = section.querySelector('ul');
+      for (const item of items) {
+        const row = itemTemplate.content.firstElementChild.cloneNode(true);
+        const toggle = row.querySelector('input');
+        toggle.checked = bought;
+        toggle.dataset.purchase = item.id;
+        const parts = splitPurchase(item.name);
+        row.querySelector('.shop-item-title').textContent = parts.title;
+        const note = row.querySelector('.shop-item-note');
+        note.textContent = parts.note;
+        note.hidden = !parts.note;
+        const quantity = row.querySelector('.shop-item-quantity');
+        quantity.textContent = parts.quantity;
+        quantity.hidden = !parts.quantity;
+        list.append(row);
+      }
+      return section;
+    }
+
+    function render() {
+      const boughtIds = new Set(boughtOrder);
+      const active = purchases.filter(item => !boughtIds.has(item.id));
+      const byId = new Map(purchases.map(item => [item.id, item]));
+      const bought = filter.checked ? boughtOrder.map(id => byId.get(id)).filter(Boolean) : [];
+      const content = document.createDocumentFragment();
+      for (const [key, name] of departments) {
+        const items = active.filter(item => item.department === key);
+        if (items.length) content.append(purchaseSection(key, name, items));
+      }
+      if (bought.length) {
+        const section = purchaseSection('purchased', 'Купленные', bought, true);
+        const title = document.createElement('h3');
+        title.className = 'shop-purchased-title';
+        title.textContent = 'Купленные';
+        section.prepend(title);
+        content.append(section);
+      }
+      if (!active.length && !bought.length) {
+        const empty = document.createElement('p');
+        empty.className = 'shop-empty';
+        empty.textContent = purchases.length ? 'Всё куплено' : 'Список пока пуст';
+        content.append(empty);
+      }
+      sections.replaceChildren(content);
+    }
+
+    function saveState() {
+      const added = purchases.filter(item => item.added && item.department !== 'pending');
+      try {
+        localStorage.setItem(storageKey, JSON.stringify({
+          showBought: filter.checked,
+          bought: boughtOrder,
+          added: added.slice(-40)
+        }));
+      } catch {
+        // The demo remains usable when storage is disabled.
+      }
+    }
+
+    function restoreState(state) {
+      if (!state || !Array.isArray(state.bought) || !Array.isArray(state.added)) return;
+      const knownDepartments = new Set(departments.filter(([key]) => key !== 'pending').map(([key]) => key));
+      const added = state.added.slice(-40).filter(item => item && typeof item.id === 'string' &&
+        item.id.startsWith('preview-') && typeof item.name === 'string' && item.name.length <= 96 &&
+        knownDepartments.has(item.department));
+      const pending = purchases.filter(item => item.department === 'pending');
+      purchases = [...initial, ...added, ...pending];
+      const knownIds = new Set(purchases.map(item => item.id));
+      boughtOrder = [...new Set(state.bought.filter(id => knownIds.has(id)))];
+      filter.checked = state.showBought === true;
+    }
+
+    sections.addEventListener('change', event => {
+      const control = event.target;
+      const item = purchases.find(entry => entry.id === control.dataset.purchase);
+      if (!item) return;
+      if (control.checked && !boughtOrder.includes(item.id)) {
+        boughtOrder.push(item.id);
+      } else if (!control.checked) {
+        boughtOrder = boughtOrder.filter(id => id !== item.id);
+      }
+      render();
+      const matching = Array.from(sections.querySelectorAll('input')).find(input => input.dataset.purchase === item.id);
+      (matching ?? sections.querySelector('input') ?? addButton).focus({ preventScroll: true });
+      live.textContent = control.checked ? '«' + item.name + '» отмечено как купленное.' :
+        '«' + item.name + '» снова в покупках.';
+      saveState();
+    });
+
+    filter.addEventListener('change', () => {
+      render();
+      saveState();
+    });
+
+    addButton.addEventListener('click', () => {
+      field.value = '';
+      submit.disabled = true;
+      sheet.showModal();
+      field.focus();
+    });
+    root.querySelector('[data-cancel]').addEventListener('click', () => sheet.close());
+    sheet.addEventListener('close', () => addButton.focus({ preventScroll: true }));
+    field.addEventListener('input', () => { submit.disabled = !field.value.trim(); });
+    function addPurchase() {
+      const name = field.value.trim().replace(/\s+/g, ' ');
+      if (!name) return;
+      const item = {
+        id: 'preview-' + (globalThis.crypto?.randomUUID?.() ?? Date.now() + '-' + purchases.length),
+        name, department: 'pending', added: true
+      };
+      purchases.push(item);
+      sheet.close();
+      render();
+      live.textContent = '«' + name + '» добавлено. Определяем отдел.';
+      window.setTimeout(() => {
+        item.department = previewDepartment(splitPurchase(name).title);
+        render();
+        const group = departments.find(([key]) => key === item.department)[1];
+        live.textContent = '«' + name + '» в разделе «' + group + '».';
+        saveState();
+      }, 450);
+    }
+    submit.addEventListener('click', addPurchase);
+    field.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' || event.isComposing) return;
+      event.preventDefault();
+      addPurchase();
+    });
+
+    try {
+      restoreState(JSON.parse(localStorage.getItem(storageKey)));
+    } catch {
+      // A fresh list is shown when storage is unavailable.
+    }
+    render();
+  })();
+</script>
+</body>
+</html>

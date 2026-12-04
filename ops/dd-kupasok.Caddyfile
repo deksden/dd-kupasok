@@ -1,0 +1,15 @@
+@kupasok {
+  path /kupasok/alice /kupasok/sync/pull /kupasok/sync/push
+  method POST
+}
+handle @kupasok {
+  request_body {
+    max_size 2MB
+  }
+  reverse_proxy 127.0.0.1:8795 {
+    transport http {
+      dial_timeout 500ms
+      response_header_timeout 3s
+    }
+  }
+}

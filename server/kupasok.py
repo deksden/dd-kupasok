@@ -1,0 +1,392 @@
+import hmac
+import json
+import os
+import re
+import sqlite3
+import time
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+from zoneinfo import ZoneInfo
+
+LIST_COMMANDS = {
+    "список", "список покупок", "мой список покупок",
+    "что в списке", "что сейчас в списке", "что в списке покупок", "что сейчас в списке покупок",
+    "что в моем списке", "что у меня в списке", "что у нас в списке", "какие покупки в списке",
+    "покажи список", "покажи список покупок", "покажи мой список покупок", "покажи покупки",
+    "прочитай список", "прочитай список покупок", "прочитай мой список покупок",
+    "озвучь список", "озвучь список покупок", "огласи список",
+    "что купить", "что нужно купить", "что надо купить", "что нам купить",
+}
+LIST_CONJUNCTION = re.compile(r"[, ]+и ")
+DESTINATION = r"в (?:купасок|мой купасок|список(?: покупок| купить)?)"
+ADD_DESTINATION = re.compile(rf"^{DESTINATION}(?: |$)| {DESTINATION}$", re.IGNORECASE)
+ADD = re.compile(
+    r"(?:добавь(?:те)?|добавить|запиши(?:те)?|записать|внеси(?:те)?|внести)(?: (.+))?",
+    re.IGNORECASE,
+)
+STATUS_COMMANDS = {
+    "список актуален", "актуален ли список", "когда обновлялся список",
+    "когда список обновлялся", "когда обновился список", "когда синхронизирован список",
+    "когда была последняя синхронизация", "когда список синхронизировался",
+    "когда синхронизировался список", "когда список обновился", "когда обновилась копия",
+    "когда последний раз обновлялся список", "когда последнее обновление",
+    "список свежий", "свежий ли список",
+}
+EXIT_COMMANDS = {
+    "выход", "выйди", "выйти", "выйди из навыка", "выйти из навыка",
+    "выйди из купаска", "выйти из купаска", "закрой навык", "закрыть навык",
+    "все", "закончили", "все закончили", "все, закончили", "на этом все",
+    "закончи", "закончить", "закончи разговор", "закончить разговор",
+    "заверши навык", "завершить навык", "до свидания", "пока", "стоп", "хватит",
+    "все спасибо", "все, спасибо",
+}
+WELCOME = "Вы в списке покупок"
+HELP_COMMANDS = {
+    "помощь", "справка", "помоги", "команды", "подскажи команды", "какие команды",
+    "какие есть команды", "что ты умеешь", "что умеешь", "что можно сказать",
+    "как пользоваться", "как пользоваться навыком", "как пользоваться купаском",
+    "справка о навыке", "что ты можешь",
+}
+HELP = (
+    "Скажите «Добавь молоко», чтобы записать покупку. "
+    "Спросите «Что в списке?», чтобы услышать покупки, или «Список актуален?», "
+    "чтобы узнать время обновления. Чтобы выйти, скажите «Всё»."
+)
+HELP_TOPICS = (
+    (
+        re.compile(r"как (?:в (?:купасок|список(?: покупок)?) )?(?:добавить|записать|внести)(?: .+)?"),
+        "Скажите «Добавь молоко», подставив название покупки.",
+    ),
+    (
+        re.compile(
+            r"как (?:(?:посмотреть|услышать|прочитать) (?:мой )?список(?: покупок)?"
+            r"|(?:узнать|посмотреть),? что (?:сейчас )?в списке(?: покупок)?)"
+        ),
+        "Спросите «Что в списке?». Я прочитаю покупки.",
+    ),
+    (
+        re.compile(
+            r"как (?:(?:проверить|узнать) (?:актуальность|свежесть) списка|узнать,? когда "
+            r"(?:обновился список|список обновлялся|список синхронизировался|была последняя синхронизация))"
+        ),
+        "Спросите «Список актуален?». Я скажу, когда обновилась копия.",
+    ),
+    (
+        re.compile(
+            r"как (?:выйти(?: из (?:навыка|купаска|моего купаска))?"
+            r"|(?:закрыть|завершить|закончить)(?: (?:навык|разговор|диалог|купасок))?)"
+        ),
+        "Чтобы закончить разговор, скажите «Всё» или «Закончили».",
+    ),
+)
+FRESH_FOR = 15 * 60
+LOCAL_TIME = ZoneInfo("Europe/Kaliningrad")
+MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
+MAX_SNAPSHOT_ITEMS = 2000
+MAX_BODY = 2 * 1024 * 1024
+MAX_ITEM = 180
+USERINFO_URL = "https://login.yandex.ru/info?format=json"
+TOKEN_FORMAT = re.compile(r"[A-Za-z0-9._~+/-]+={0,2}")
+PULL_LIMIT = 20
+
+
+class InvalidRequest(Exception):
+    pass
+
+
+class Store:
+    def __init__(self, path):
+        self.path = path
+        with self.db() as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS additions (
+                    sequence INTEGER PRIMARY KEY,
+                    request_key TEXT NOT NULL UNIQUE,
+                    id TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL,
+                    applied_at INTEGER
+                );
+                CREATE TABLE IF NOT EXISTS snapshot (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                    items TEXT NOT NULL,
+                    received_at INTEGER NOT NULL
+                );
+            """)
+
+    @contextmanager
+    def db(self):
+        connection = sqlite3.connect(self.path, timeout=0.8)
+        try:
+            with connection:
+                yield connection
+        finally:
+            connection.close()
+
+    def enqueue(self, request_key, title):
+        with self.db() as db:
+            db.execute(
+                """INSERT INTO additions (request_key, id, title) VALUES (?, ?, ?)
+                   ON CONFLICT(request_key) DO NOTHING""",
+                (request_key, str(uuid.uuid4()), title),
+            )
+            return db.execute(
+                "SELECT title FROM additions WHERE request_key = ?", (request_key,)
+            ).fetchone()[0]
+
+    def pending(self):
+        with self.db() as db:
+            rows = db.execute(
+                """SELECT id, title FROM additions WHERE applied_at IS NULL
+                   ORDER BY sequence LIMIT ?""", (PULL_LIMIT,)
+            )
+            return [{"id": item_id, "title": title} for item_id, title in rows]
+
+    def read(self):
+        with self.db() as db:
+            db.execute("BEGIN")
+            snapshot = db.execute("SELECT items, received_at FROM snapshot").fetchone()
+            waiting = db.execute(
+                "SELECT count(*) FROM additions WHERE applied_at IS NULL"
+            ).fetchone()[0]
+        return (json.loads(snapshot[0]), snapshot[1], waiting) if snapshot else ([], None, waiting)
+
+    def receive(self, items, applied, now):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for item_id in applied:
+                count = db.execute(
+                    """UPDATE additions SET applied_at = coalesce(applied_at, ?)
+                       WHERE id = ?""", (now, item_id)
+                ).rowcount
+                if count != 1:
+                    raise InvalidRequest("Unknown command")
+            db.execute(
+                """INSERT INTO snapshot VALUES (1, ?, ?)
+                   ON CONFLICT(singleton) DO UPDATE SET
+                   items=excluded.items, received_at=excluded.received_at""",
+                (json.dumps(items), now),
+            )
+
+
+def date_spoken(stamp, now):
+    moment = datetime.fromtimestamp(stamp, LOCAL_TIME)
+    today = datetime.fromtimestamp(now, LOCAL_TIME).date()
+    day = moment.date()
+    if day == today:
+        label = "сегодня"
+    elif day == today - timedelta(days=1):
+        label = "вчера"
+    else:
+        label = f"{day.day} {MONTHS[day.month - 1]}"
+        if day.year != today.year:
+            label += f" {day.year} года"
+    return f"{label} в {moment:%H:%M} по Калининграду"
+
+
+def status_text(stamp, now):
+    if stamp is None:
+        return "Сервер ещё не получил список с Mac."
+    freshness = (
+        "Копия обновлялась недавно." if 0 <= now - stamp <= FRESH_FOR
+        else "Список мог устареть."
+    )
+    return f"{freshness} Последнее обновление {date_spoken(stamp, now)}."
+
+
+def join_items(items):
+    displayed = ", ".join(items[:12])
+    if len(displayed) > 560:
+        displayed = displayed[:557].rsplit(" ", 1)[0] + "…"
+    if len(items) > 12:
+        displayed += f". Всего позиций {len(items)}"
+    return displayed
+
+
+def reply(message, end=False):
+    return {"version": "1.0", "response": {"text": message, "end_session": end}}
+
+
+def handle_command(payload, store, now):
+    request = payload["request"]
+    command = " ".join(request.get("command", "").split()).rstrip(" .!?")
+    normalized = command.casefold().replace("ё", "е")
+    normalized = normalized.removeprefix("пожалуйста, ").removeprefix("пожалуйста ")
+    normalized = normalized.removesuffix(" пожалуйста").rstrip(" ,")
+    if not normalized:
+        return reply(WELCOME)
+    if normalized in EXIT_COMMANDS:
+        return reply("До свидания!", end=True)
+    if normalized in HELP_COMMANDS:
+        return reply(HELP)
+    for pattern, guidance in HELP_TOPICS:
+        if pattern.fullmatch(normalized):
+            return reply(guidance)
+    list_command = LIST_CONJUNCTION.split(normalized, maxsplit=1)[0].rstrip(" ,.!?")
+    if list_command in LIST_COMMANDS or normalized in STATUS_COMMANDS:
+        items, received_at, waiting = store.read()
+        status = status_text(received_at, now)
+        if normalized in STATUS_COMMANDS:
+            return reply(status)
+        if received_at is None:
+            return reply(status + (" Есть покупки в очереди." if waiting else ""))
+        content = f"В списке «Купить»: {join_items(items)}." if items else "Список «Купить» пуст."
+        queue = " Есть покупки в очереди." if waiting else ""
+        return reply(f"{content} {status}{queue}")
+    if match := ADD.fullmatch(command):
+        title = ADD_DESTINATION.sub("", match[1] or "").strip()
+        if not title or len(title) > MAX_ITEM:
+            return reply("Назовите товар, например «добавь молоко».")
+        session = payload.get("session") or {}
+        session_id, message_id = session.get("session_id"), session.get("message_id")
+        if not isinstance(session_id, str) or not 1 <= len(session_id) <= 128 or type(message_id) is not int or message_id < 0:
+            raise InvalidRequest("Invalid session")
+        queued_title = store.enqueue(f"{session_id}:{message_id}", title)
+        return reply(f"Записала: {queued_title}. Покупка добавится при синхронизации.")
+    return reply("Не поняла команду. Скажите «Помощь», чтобы услышать команды.")
+
+
+def bearer(headers):
+    value = headers.get("Authorization", "")
+    scheme, _, token = value.partition(" ")
+    if scheme.casefold() == "bearer" and valid_token(token):
+        return token
+    return ""
+
+
+def valid_token(token):
+    return isinstance(token, str) and 0 < len(token) <= 2048 and TOKEN_FORMAT.fullmatch(token)
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def yandex_verified(token, client_id, owner):
+    if not (client_id and owner and token):
+        return False
+    request = Request(USERINFO_URL, headers={"Authorization": f"OAuth {token}"})
+    try:
+        with build_opener(NoRedirect).open(request, timeout=1.4) as response:
+            identity = json.loads(response.read(8192))
+    except HTTPError as error:
+        if error.code in (401, 403):
+            return False
+        raise
+    return (isinstance(identity, dict) and identity.get("client_id") == client_id
+            and identity.get("login") == owner)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        self.request.settimeout(2)
+        super().setup()
+
+    def log_message(self, *args):
+        pass
+
+    def send_json(self, status, response):
+        body = json.dumps(response, ensure_ascii=True).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def read_json(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if not 0 < length <= MAX_BODY:
+            raise InvalidRequest("Invalid length")
+        body = json.loads(self.rfile.read(length))
+        if not isinstance(body, dict):
+            raise InvalidRequest("Invalid JSON")
+        return body
+
+    def do_POST(self):
+        try:
+            status, result = self.route()
+        except (InvalidRequest, ValueError, AttributeError, RecursionError):
+            status, result = 400, {"error": "invalid_request"}
+        except (sqlite3.Error, TimeoutError, URLError, OSError):
+            if self.path == "/kupasok/alice":
+                status, result = 200, reply("Не удалось связаться с Купаском. Попробуйте позже.", end=True)
+            else:
+                status, result = 503, {"error": "temporarily_unavailable"}
+        try:
+            self.send_json(status, result)
+        except OSError:
+            pass
+
+    def route(self):
+        token = bearer(self.headers)
+        if self.path in {"/kupasok/sync/pull", "/kupasok/sync/push"}:
+            if not token or not hmac.compare_digest(token, self.server.bridge_token):
+                return 401, {"error": "unauthorized"}
+            if self.path.endswith("/pull"):
+                return 200, {"commands": self.server.store.pending()}
+            payload = self.read_json()
+            items, applied = payload.get("items"), payload.get("applied")
+            if (not isinstance(items, list) or len(items) > MAX_SNAPSHOT_ITEMS
+                    or not all(isinstance(item, str) and 0 < len(item) <= MAX_ITEM for item in items)
+                    or not isinstance(applied, list) or len(applied) > PULL_LIMIT
+                    or not all(isinstance(key, str) and re.fullmatch(r"[a-f0-9-]{36}", key) for key in applied)):
+                raise InvalidRequest("Invalid snapshot")
+            self.server.store.receive(items, applied, int(time.time()))
+            return 200, {"ok": True}
+
+        if self.path == "/kupasok/alice":
+            payload = self.read_json()
+            request = payload.get("request") or {}
+            if payload.get("version") != "1.0" or not isinstance(request, dict):
+                raise InvalidRequest("Invalid Dialogs request")
+            if request.get("original_utterance") == "ping":
+                return 200, reply("pong", end=True)
+            if not self.server.client_id:
+                return 200, reply("Доступ к семейному списку пока настраивается.", end=True)
+            if not self.headers.get("Authorization"):
+                user = (payload.get("session") or {}).get("user") or {}
+                body_token = user.get("access_token")
+                if valid_token(body_token):
+                    token = body_token
+            if not self.server.verify(token, self.server.client_id, self.server.owner):
+                interfaces = (payload.get("meta") or {}).get("interfaces") or {}
+                if "account_linking" in interfaces:
+                    return 200, {"version": "1.0", "start_account_linking": {}}
+                return 200, reply("Откройте Купасок в приложении с Алисой и свяжите аккаунт.", end=True)
+            if "account_linking_complete_event" in payload:
+                return 200, reply("Аккаунт подключён. " + WELCOME)
+            payload["request"] = request
+            if not isinstance(request.get("command", ""), str):
+                raise InvalidRequest("Invalid command")
+            return 200, handle_command(payload, self.server.store, int(time.time()))
+
+        return 404, {"error": "not_found"}
+
+
+def make_server(address, db_path, bridge_token, client_id="", owner="", verifier=yandex_verified):
+    if len(bridge_token) < 32 or (client_id and not owner):
+        raise ValueError("Set a bridge token and configure an owner for OAuth")
+    server = ThreadingHTTPServer(address, Handler)
+    server.store = Store(db_path)
+    server.bridge_token = bridge_token
+    server.client_id = client_id
+    server.owner = owner
+    server.verify = verifier
+    return server
+
+
+if __name__ == "__main__":
+    credentials = Path(os.environ["CREDENTIALS_DIRECTORY"])
+    token = (credentials / "bridge-token").read_text().strip()
+    with make_server(
+        ("127.0.0.1", 8795), Path(os.environ["STATE_DIRECTORY"]) / "kupasok.sqlite3",
+        token, os.environ.get("KUPASOK_YANDEX_CLIENT_ID", ""), os.environ.get("KUPASOK_OWNER", ""),
+    ) as server:
+        server.serve_forever()

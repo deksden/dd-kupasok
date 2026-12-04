@@ -1,0 +1,235 @@
+import AppKit
+import SwiftUI
+
+@MainActor
+final class SyncModel: ObservableObject {
+    @Published private(set) var items: [ShoppingItem]?
+    @Published private(set) var lastSync: Date?
+    @Published private(set) var problem: String?
+    @Published private(set) var isSyncing = false
+
+    private let configURL: URL
+    private var bridge: Bridge?
+
+    init(configURL: URL) {
+        self.configURL = configURL
+    }
+
+    func syncNow(requestAccess: Bool = false) {
+        guard !isSyncing else { return }
+        isSyncing = true
+        Task {
+            defer { isSyncing = false }
+            do {
+                let bridge = try self.bridge ?? Bridge(configURL: configURL)
+                self.bridge = bridge
+                if requestAccess { try await bridge.authorize() }
+                let count = try await bridge.synchronize { localItems in
+                    if items != localItems { items = localItems }
+                }
+                if lastSync == nil || count > 0 || problem != nil {
+                    print("Купасок: синхронизация выполнена. Применено команд: \(count).")
+                }
+                lastSync = Date()
+                problem = nil
+            } catch {
+                let message = syncErrorMessage(error)
+                if problem != message { report(message) }
+                problem = message
+            }
+        }
+    }
+
+    var syncSummary: String {
+        if let lastSync { return "Последняя синхронизация \(syncDate(lastSync))" }
+        return "Синхронизации ещё не было"
+    }
+}
+
+private func syncErrorMessage(_ error: Error) -> String {
+    switch error as? BridgeError {
+    case .permission: "Разрешите Купаску доступ к «Напоминаниям» в Системных настройках."
+    case .invalidConfiguration: "Проверьте файл настроек Купаска."
+    case .listMissing: "Список «Купить» недоступен в «Напоминаниях»."
+    case .readFailed: "Не удалось прочитать список «Купить»."
+    case .invalidCommand: "Купасок получил некорректную покупку от сервера."
+    case .serverRejected: "Сервер отклонил синхронизацию."
+    case nil: error is URLError ? "Нет связи с сервером." : "Синхронизация прервана. Попробуйте ещё раз."
+    }
+}
+
+private func report(_ message: String) {
+    FileHandle.standardError.write(Data("Купасок: \(message)\n".utf8))
+}
+
+private func syncDate(_ date: Date) -> String {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "ru_RU")
+    formatter.dateStyle = Calendar.current.isDateInToday(date) ? .none : .short
+    formatter.timeStyle = .short
+    return formatter.dateStyle == .none ? "в \(formatter.string(from: date))" : formatter.string(from: date)
+}
+
+@MainActor
+private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private let model: SyncModel
+    private let showOnLaunch: Bool
+    private var statusItem: NSStatusItem?
+    private var window: NSWindow?
+    private var timer: Timer?
+    private let status = NSMenuItem()
+    private let sync = NSMenuItem(title: "Синхронизировать сейчас", action: #selector(syncNow), keyEquivalent: "r")
+
+    init(model: SyncModel, showOnLaunch: Bool) {
+        self.model = model
+        self.showOnLaunch = showOnLaunch
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let icon = NSImage(systemSymbolName: "basket", accessibilityDescription: "Купасок")
+        icon?.isTemplate = true
+        item.button?.image = icon
+        item.button?.toolTip = "Купасок"
+        item.button?.setAccessibilityLabel("Купасок")
+
+        let menu = NSMenu()
+        menu.delegate = self
+        menu.autoenablesItems = false
+        status.isEnabled = false
+        menu.addItem(status)
+        menu.addItem(.separator())
+        menu.addItem(menuItem("Открыть список", #selector(openList), key: "o"))
+        sync.target = self
+        menu.addItem(sync)
+        menu.addItem(.separator())
+        menu.addItem(menuItem("Выйти из Купаска", #selector(quit), key: "q"))
+        item.menu = menu
+        statusItem = item
+
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(wake), name: NSWorkspace.didWakeNotification, object: nil
+        )
+        timer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.model.syncNow() }
+        }
+        if showOnLaunch { openList() }
+        model.syncNow(requestAccess: true)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        openList()
+        return false
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        status.title = model.isSyncing ? "Синхронизация…" :
+            model.problem == nil ? model.syncSummary : "Синхронизация прервана"
+        sync.isEnabled = !model.isSyncing
+    }
+
+    private func menuItem(_ title: String, _ action: Selector, key: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.target = self
+        return item
+    }
+
+    @objc private func openList() {
+        if window == nil {
+            let listWindow = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 440, height: 480),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                backing: .buffered, defer: false
+            )
+            listWindow.title = "Купасок"
+            listWindow.contentMinSize = NSSize(width: 360, height: 320)
+            listWindow.contentView = NSHostingView(rootView: ShoppingListView(model: model))
+            listWindow.isReleasedWhenClosed = false
+            if !listWindow.setFrameUsingName("Kupasok List") { listWindow.center() }
+            listWindow.setFrameAutosaveName("Kupasok List")
+            window = listWindow
+        }
+        NSApp.activate()
+        window?.deminiaturize(nil)
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func syncNow() { model.syncNow(requestAccess: true) }
+    @objc private func wake(_ notification: Notification) { model.syncNow() }
+    @objc private func quit() { NSApp.terminate(nil) }
+}
+
+private func acquireLock(for configURL: URL) throws -> FileHandle? {
+    let directory = configURL.deletingLastPathComponent()
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                            attributes: [.posixPermissions: 0o700])
+    let fd = open(directory.appending(path: "sync.lock").path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    guard fd >= 0 else { throw POSIXError(.EIO) }
+    if flock(fd, LOCK_EX | LOCK_NB) != 0 {
+        let alreadyRunning = errno == EWOULDBLOCK
+        close(fd)
+        if alreadyRunning { return nil }
+        throw POSIXError(.EIO)
+    }
+    return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+}
+
+@main
+private enum Kupasok {
+    @MainActor
+    static func main() {
+        let args = Array(CommandLine.arguments.dropFirst())
+        switch args.first {
+        case "select" where args.count == 1:
+            runCommand { print(try await Bridge.selectList()) }
+        case "once" where args.count <= 2:
+            let path = configURL(args)
+            runCommand {
+                guard let lock = try acquireLock(for: path) else {
+                    report("Приложение уже запущено. Синхронизация доступна из его меню.")
+                    exit(1)
+                }
+                defer { try? lock.close() }
+                let bridge = try Bridge(configURL: path)
+                try await bridge.authorize()
+                let count = try await bridge.synchronize()
+                print("Синхронизация выполнена. Применено команд: \(count).")
+            }
+        case nil,
+             "run" where args.count <= 2:
+            let path = configURL(args)
+            do {
+                guard let lock = try acquireLock(for: path) else { return }
+                let app = NSApplication.shared
+                app.setActivationPolicy(.accessory)
+                let delegate = AppDelegate(model: SyncModel(configURL: path), showOnLaunch: args.isEmpty)
+                app.delegate = delegate
+                withExtendedLifetime((delegate, lock)) { app.run() }
+            } catch {
+                report("Не удалось запустить Купасок.")
+                exit(1)
+            }
+        default:
+            report("Команды: select, once [путь к настройкам], run [путь к настройкам].")
+            exit(1)
+        }
+    }
+
+    private static func configURL(_ args: [String]) -> URL {
+        args.count == 2 ? URL(fileURLWithPath: args[1]) : Configuration.path
+    }
+
+    @MainActor
+    private static func runCommand(_ command: @escaping @MainActor () async throws -> Void) -> Never {
+        Task {
+            do {
+                try await command()
+                exit(0)
+            } catch {
+                report(syncErrorMessage(error))
+                exit(1)
+            }
+        }
+        dispatchMain()
+    }
+}

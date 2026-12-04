@@ -1,0 +1,23 @@
+[Unit]
+Description=Kupasok shopping list and Mac synchronization
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/dd-kupasok/kupasok.py
+DynamicUser=yes
+StateDirectory=dd-kupasok
+StateDirectoryMode=0700
+LoadCredential=bridge-token:/etc/dd-kupasok/bridge-token
+EnvironmentFile=/etc/dd-kupasok/settings
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=96M
+TasksMax=48
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
