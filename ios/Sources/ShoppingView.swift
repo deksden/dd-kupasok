@@ -114,27 +114,30 @@ struct ShoppingView: View {
     }
 
     private var shoppingList: some View {
-        ScrollView {
-            LazyVStack(spacing: 10) {
-                let active = model.active
-                let grouped = Dictionary(grouping: active) { model.labels[$0.title]?.groupID ?? unknown.id }
-                let groups = model.catalog?.groups ?? [unknown]
-                let known = Set(groups.map(\.id))
-                let unmatched = active.filter { !known.contains(model.labels[$0.title]?.groupID ?? unknown.id) }
-                ForEach(groups) { group in
-                    let rows = grouped[group.id, default: []] + (group.id == unknown.id ? unmatched : [])
-                    if !rows.isEmpty { rowsSection(rows, group: group) }
-                }
-                if model.showBought, !model.bought.isEmpty {
-                    rowsSection(model.bought, group: nil)
-                } else if active.isEmpty {
-                    ContentUnavailableView(model.reminders.isEmpty ? "Список пока пуст" : "Всё куплено",
-                                           systemImage: "basket")
-                }
+        List {
+            let active = model.active
+            let groups = model.catalog?.groups ?? [unknown]
+            let known = Set(groups.map(\.id))
+            let grouped = Dictionary(grouping: active) { item in
+                let id = model.labels[item.title]?.groupID ?? unknown.id
+                return known.contains(id) ? id : unknown.id
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 82)
+            ForEach(groups) { group in
+                if let rows = grouped[group.id] { rowsSection(rows, group: group) }
+            }
+            if model.showBought, !model.bought.isEmpty {
+                rowsSection(model.bought, group: nil)
+            } else if active.isEmpty {
+                ContentUnavailableView(model.reminders.isEmpty ? "Список пока пуст" : "Всё куплено",
+                                       systemImage: "basket")
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
         }
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(10)
+        .scrollContentBackground(.hidden)
+        .contentMargins(.bottom, 82, for: .scrollContent)
         .refreshable { await model.reload() }
         .overlay(alignment: .bottomTrailing) {
             Button {
@@ -155,24 +158,35 @@ struct ShoppingView: View {
 
     private func rowsSection(_ items: [ShoppingReminder], group: MobileAPI.Group?) -> some View {
         let tint = group.map { groupColor($0) } ?? accent
-        return VStack(alignment: .leading, spacing: 0) {
-            if group != nil {
-                Rectangle().fill(tint).frame(height: 4).accessibilityHidden(true)
-            } else {
-                Text("Купленные").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-                    .padding(.horizontal, 12).padding(.top, 10).accessibilityAddTraits(.isHeader)
-            }
+        return Section {
             ForEach(items) { item in
-                if item.id != items.first?.id { Divider().padding(.leading, 44) }
-                ShoppingRow(item: item, label: model.labels[item.title], tint: tint) {
-                    Task { await model.toggle(item) }
+                VStack(spacing: 0) {
+                    if item.id == items.first?.id {
+                        if let group {
+                            Rectangle().fill(tint).frame(height: 4)
+                                .accessibilityLabel(group.name)
+                                .accessibilityAddTraits(.isHeader)
+                        } else {
+                            Text("Купленные").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 12).padding(.top, 10).accessibilityAddTraits(.isHeader)
+                        }
+                    } else {
+                        Divider().padding(.leading, 44)
+                    }
+                    ShoppingRow(item: item, label: model.labels[item.title], tint: tint) {
+                        Task { await model.toggle(item) }
+                    }
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button("Удалить", systemImage: "trash", role: .destructive) {
+                        Task { await model.remove(item) }
+                    }
                 }
             }
         }
-        .background(Color(uiColor: .secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(group?.name ?? "Купленные")
     }
 
     private func groupColor(_ group: MobileAPI.Group) -> Color {

@@ -158,6 +158,19 @@ final class ShoppingModel {
         }
     }
 
+    func remove(_ item: ShoppingReminder) async {
+        guard let listID, reminders.contains(where: { $0.id == item.id }) else { return }
+        do {
+            try store.remove(item, listID: listID)
+            reminders.removeAll { $0.id == item.id }
+            marks.removeValue(forKey: item.id)
+            saveMarks()
+            await reload()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
     func connect(code: String) async {
         guard !connecting else { return }
         connecting = true

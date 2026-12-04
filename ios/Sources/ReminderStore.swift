@@ -83,16 +83,25 @@ final class ReminderStore {
     }
 
     func mark(_ item: ShoppingReminder, completed: Bool, listID: String) throws -> ShoppingReminder {
-        let calendar = try list(listID)
-        guard let reminder = store.calendarItem(withIdentifier: item.id) as? EKReminder,
-              reminder.calendar.calendarIdentifier == calendar.calendarIdentifier else {
-            throw Failure.listUnavailable
-        }
+        let reminder = try reminder(item.id, listID: listID)
         reminder.isCompleted = completed
         try store.save(reminder, commit: true)
         return ShoppingReminder(id: reminder.calendarItemIdentifier, title: reminder.title ?? item.title,
                                 notes: reminder.notes, completed: reminder.isCompleted,
                                 completionDate: reminder.completionDate, creationDate: reminder.creationDate)
+    }
+
+    func remove(_ item: ShoppingReminder, listID: String) throws {
+        try store.remove(reminder(item.id, listID: listID), commit: true)
+    }
+
+    private func reminder(_ id: String, listID: String) throws -> EKReminder {
+        let calendar = try list(listID)
+        guard let reminder = store.calendarItem(withIdentifier: id) as? EKReminder,
+              reminder.calendar.calendarIdentifier == calendar.calendarIdentifier else {
+            throw Failure.listUnavailable
+        }
+        return reminder
     }
 
     private func list(_ id: String) throws -> EKCalendar {

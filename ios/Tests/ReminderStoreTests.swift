@@ -31,6 +31,10 @@ final class ReminderStoreTests: XCTestCase {
         let unmarked = try store.mark(marked, completed: false, listID: listID)
         XCTAssertFalse(unmarked.completed)
         XCTAssertNil(unmarked.completionDate)
+        try store.remove(unmarked, listID: listID)
+        let afterRemove = try await store.read(listID: listID)
+        XCTAssertEqual(afterRemove.map(\.id), reminders.filter { $0.id != selected.id }.map(\.id))
+        XCTAssertEqual(afterRemove.first?.title, "Рис 1 уп")
 #else
         throw XCTSkip("Uses a disposable local calendar on an iOS simulator.")
 #endif
