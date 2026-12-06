@@ -2,17 +2,19 @@
 
 import asyncio
 import json
+import sqlite3
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
+from datetime import datetime
 from unittest.mock import AsyncMock, call, patch
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from alice_import import UnrecognizedList, clean_alice_duplicates, find_aliases, parse_list, sync_once
-from kupasok import FRESH_FOR, make_server
+from alice_import import UnrecognizedList, clean_alice_duplicates, clear_bought_from_alice, find_aliases, parse_list, sync_once
+from kupasok import FRESH_FOR, LOCAL_TIME, make_server
 from classification import decorated
 from mobile import ATTEMPT_WINDOW, CODE_ALPHABET, MAX_FAILED_ATTEMPTS
 from shopping_rules import BUILTIN_RULES
@@ -65,6 +67,51 @@ class ShoppingFlow(unittest.TestCase):
             "session": {"session_id": "fixture", "message_id": message},
             "meta": {"interfaces": {"account_linking": {}}},
         }, token)[1]
+
+    def test_purchase_history_survives_cleanup_and_excludes_unpurchased_items(self):
+        now = int(datetime(2026, 12, 7, 12, tzinfo=LOCAL_TIME).timestamp())
+        cutoff = int(datetime(2026, 12, 7, tzinfo=LOCAL_TIME).timestamp())
+        deleted, kept, old_id = "a" * 64, "b" * 64, "c" * 64
+        bought = {"id": kept, "localID": old_id, "title": "Хлеб", "purchasedAt": cutoff - 1}
+        push = "sync/push"
+        with patch("kupasok.time.time", return_value=now):
+            self.assertEqual(self.post("sync/purchase-settings", {}, OWNER)[0], 401)
+            self.assertEqual(self.post("sync/purchase-settings", {}, BRIDGE), (200, {"autoClear": False}))
+            self.assertEqual(self.post("sync/purchase-settings", {"autoClear": 1}, BRIDGE)[0], 400)
+            self.assertEqual(self.post("sync/purchase-settings", {"autoClear": True}, BRIDGE), (200, {"autoClear": True}))
+            snapshot = {"items": ["Молоко"], "applied": [], "purchases": {"openIDs": [deleted], "completed": []}}
+            self.assertEqual(self.post(push, snapshot, BRIDGE)[1]["clearBefore"], cutoff)
+            snapshot.update(items=[], purchases={"openIDs": [], "completed": [bought]})
+            self.assertEqual(self.post(push, snapshot, BRIDGE), (200, {"ok": True, "purchasesSaved": True, "clearBefore": cutoff}))
+            self.assertEqual(self.post(push, snapshot, BRIDGE)[0], 200)
+            self.assertEqual(self.post(push, dict(snapshot, purchases={"openIDs": [old_id], "completed": [bought]}), BRIDGE)[0], 400)
+            self.assertEqual(self.post(push, dict(snapshot, purchases={"openIDs": [], "completed": []}), BRIDGE)[0], 200)
+        with sqlite3.connect(self.db) as connection:
+            self.assertEqual(connection.execute("SELECT id, title, purchased_at FROM purchase_history").fetchall(),
+                             [(kept, "Хлеб", cutoff - 1)])
+        snapshot["purchases"] = {"openIDs": [old_id], "completed": []}
+        self.assertEqual(self.post(push, snapshot, BRIDGE)[0], 200)
+        with sqlite3.connect(self.db) as connection:
+            self.assertEqual(connection.execute("SELECT count(*) FROM purchase_history").fetchone()[0], 0)
+
+    def test_only_new_completion_removes_matching_alice_purchase(self):
+        store = self.server.store
+        dialog = AsyncMock()
+        past = {"id": "a" * 64, "localID": "a" * 64, "title": "Молоко", "purchasedAt": 40}
+        latest = {"id": "b" * 64, "localID": "b" * 64, "title": "Йогурт Тёма", "purchasedAt": 55}
+        store.receive([], [], 50, ([], [past]))
+        self.assertEqual(store.pending_alice_purchases(), [])
+        store.receive([], [], 60, ([], [past, latest]))
+        with patch("alice_import.fetch_list", return_value=["молоко", "сыр"]):
+            observed = asyncio.run(clear_bought_from_alice(dialog, store, ["молоко", "тема", "сыр"], 180, 100))
+        self.assertEqual(observed, ["молоко", "сыр"])
+        dialog._send.assert_awaited_once_with("Удали из списка покупок тема", timeout=16)
+        self.assertEqual(store.pending_alice_purchases(), [])
+        store.receive([], [], 65, ([], [past, latest]))
+        self.assertEqual(store.pending_alice_purchases(), [])
+        store.receive(["Тёма"], [], 70, ([], [dict(latest, purchasedAt=68)]))
+        self.assertEqual(asyncio.run(clear_bought_from_alice(dialog, store, ["тема"], 180, 100)), ["тема"])
+        self.assertEqual(dialog._send.await_count, 1)
 
     def test_alice_and_icloud_initial_union_then_new_purchases(self):
         store = self.server.store

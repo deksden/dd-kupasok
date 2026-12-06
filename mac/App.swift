@@ -12,21 +12,32 @@ final class SyncModel: ObservableObject {
 
     private let configURL: URL
     private var bridge: Bridge?
+    private var clearAfterSync = Set<String>()
 
     init(configURL: URL) {
         self.configURL = configURL
     }
 
-    func syncNow(requestAccess: Bool = false) {
-        guard !isSyncing else { return }
+    func syncNow(requestAccess: Bool = false, clearSelected: Set<String> = []) {
+        guard !isSyncing else {
+            clearAfterSync.formUnion(clearSelected)
+            return
+        }
         isSyncing = true
         Task {
-            defer { isSyncing = false }
+            defer {
+                isSyncing = false
+                if !clearAfterSync.isEmpty {
+                    let selected = clearAfterSync
+                    clearAfterSync = []
+                    syncNow(clearSelected: selected)
+                }
+            }
             do {
                 let bridge = try self.bridge ?? Bridge(configURL: configURL)
                 self.bridge = bridge
                 if requestAccess { try await bridge.authorize() }
-                let count = try await bridge.synchronize()
+                let count = try await bridge.synchronize(clearSelected: clearSelected)
                 if let issue = bridge.sectionsProblem, sectionsProblem != issue { report(issue) }
                 sectionsProblem = bridge.sectionsProblem
                 if lastSync == nil || count > 0 || problem != nil {
@@ -75,6 +86,14 @@ final class SyncModel: ObservableObject {
         return result
     }
 
+    func purchaseSettings(autoClear: Bool? = nil) async throws -> PurchaseSettings {
+        let bridge = try self.bridge ?? Bridge(configURL: configURL)
+        self.bridge = bridge
+        let result = try await bridge.purchaseSettings(autoClear: autoClear)
+        if autoClear != nil { syncNow() }
+        return result
+    }
+
     func prepareShopping() {
         guard shopping == nil else { return }
         do {
@@ -95,6 +114,7 @@ private func syncErrorMessage(_ error: Error) -> String {
     case .readFailed: "Не удалось прочитать список «Купить»."
     case .invalidCommand: "Купасок получил некорректную покупку от сервера."
     case .serverRejected: "Сервер отклонил синхронизацию."
+    case .purchaseHistoryUnavailable: "Не удалось подтвердить сохранение покупок в статистике."
     case nil: error is URLError ? "Нет связи с сервером." : "Синхронизация прервана. Попробуйте ещё раз."
     }
 }
@@ -208,8 +228,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     @objc private func openList() {
         model.prepareShopping()
         if window == nil {
+            let preferredHeight: CGFloat = 680
             let listWindow = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 440, height: 480),
+                contentRect: NSRect(x: 0, y: 0, width: 440, height: preferredHeight),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable],
                 backing: .buffered, defer: false
             )
@@ -217,8 +238,22 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             listWindow.contentMinSize = NSSize(width: 360, height: 320)
             listWindow.contentView = NSHostingView(rootView: ShoppingListView(model: model, openSettings: openSettings))
             listWindow.isReleasedWhenClosed = false
-            if !listWindow.setFrameUsingName("Kupasok List") { listWindow.center() }
+            let migration = "kupasokTallerListWindow"
+            if !listWindow.setFrameUsingName("Kupasok List") {
+                listWindow.center()
+            } else if !UserDefaults.standard.bool(forKey: migration),
+                      let visible = (listWindow.screen ?? NSScreen.main)?.visibleFrame {
+                var frame = listWindow.frame
+                let desired = listWindow.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 440,
+                                                                          height: preferredHeight)).height
+                let height = min(visible.height, max(frame.height, desired))
+                frame.origin.y = min(visible.maxY - height, max(visible.minY, frame.maxY - height))
+                frame.size.height = height
+                listWindow.setFrame(frame, display: false)
+            }
             listWindow.setFrameAutosaveName("Kupasok List")
+            listWindow.saveFrame(usingName: "Kupasok List")
+            UserDefaults.standard.set(true, forKey: migration)
             window = listWindow
         }
         NSApp.activate()
@@ -229,7 +264,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     @objc private func syncNow() { model.syncNow(requestAccess: true) }
     @objc private func openSettings() {
         if settingsWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 280),
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 330),
                                   styleMask: [.titled, .closable], backing: .buffered, defer: false)
             window.title = "Настройки Купаска"
             window.isReleasedWhenClosed = false

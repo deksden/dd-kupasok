@@ -99,6 +99,7 @@ TOKEN_FORMAT = re.compile(r"[A-Za-z0-9._~+/-]+={0,2}")
 PULL_LIMIT = 20
 ALICE_IMPORT_PREFIX = "alice-shopping:"
 SHOPPING_MAX_AGE = 90
+REMINDER_KEY = re.compile(r"[a-f0-9]{64}")
 
 
 class InvalidRequest(Exception):
@@ -143,6 +144,19 @@ class Store:
                 CREATE TABLE IF NOT EXISTS alice_duplicate_recovery (
                     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
                     keeper TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS purchase_history (
+                    id TEXT PRIMARY KEY,
+                    local_id TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL,
+                    purchased_at INTEGER NOT NULL,
+                    alice_pending INTEGER NOT NULL CHECK (alice_pending IN (0, 1))
+                );
+                CREATE INDEX IF NOT EXISTS purchase_history_by_date ON purchase_history(purchased_at);
+                CREATE TABLE IF NOT EXISTS purchase_settings (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                    auto_clear INTEGER NOT NULL CHECK (auto_clear IN (0, 1)),
+                    initialized_at INTEGER
                 );
             """)
 
@@ -308,7 +322,32 @@ class Store:
             ).fetchone()[0]
         return (json.loads(snapshot[0]), snapshot[1], waiting) if snapshot else ([], None, waiting)
 
-    def receive(self, items, applied, now):
+    @staticmethod
+    def automatic_clear(db):
+        row = db.execute("SELECT auto_clear FROM purchase_settings WHERE singleton = 1").fetchone()
+        return bool(row and row[0])
+
+    def set_purchase_settings(self, payload):
+        with self.db() as db:
+            if payload:
+                if set(payload) != {"autoClear"} or type(payload["autoClear"]) is not bool:
+                    raise InvalidRequest("Invalid purchase settings")
+                db.execute("INSERT INTO purchase_settings (singleton, auto_clear) VALUES (1, ?) "
+                           "ON CONFLICT(singleton) DO UPDATE SET auto_clear = excluded.auto_clear",
+                           (payload["autoClear"],))
+            return {"autoClear": self.automatic_clear(db)}
+
+    def pending_alice_purchases(self):
+        with self.db() as db:
+            return db.execute("SELECT id, title, purchased_at FROM purchase_history WHERE alice_pending = 1 "
+                              "ORDER BY purchased_at").fetchall()
+
+    def finish_alice_purchase(self, item_id, purchased_at):
+        with self.db() as db:
+            db.execute("UPDATE purchase_history SET alice_pending = 0 WHERE id = ? AND purchased_at = ?",
+                       (item_id, purchased_at))
+
+    def receive(self, items, applied, now, purchases=None):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             imported = set()
@@ -334,6 +373,55 @@ class Store:
                    items=excluded.items, received_at=excluded.received_at""",
                 (json.dumps(items), now),
             )
+            if purchases is not None:
+                opened, completed = purchases
+                db.execute("INSERT OR IGNORE INTO purchase_settings (singleton, auto_clear) VALUES (1, 0)")
+                initialized_at, auto_clear = db.execute(
+                    "SELECT initialized_at, auto_clear FROM purchase_settings WHERE singleton = 1"
+                ).fetchone()
+                db.executemany("DELETE FROM purchase_history WHERE id = ? OR local_id = ?",
+                               ((key, key) for key in opened))
+                for item in completed:
+                    earlier = db.execute("SELECT purchased_at, alice_pending FROM purchase_history "
+                                         "WHERE id = ? OR local_id = ?", (item["id"], item["localID"])).fetchone()
+                    same_purchase = earlier and earlier[0] == item["purchasedAt"]
+                    pending = earlier[1] if same_purchase else bool(
+                        initialized_at is not None and item["purchasedAt"] >= initialized_at
+                    )
+                    db.execute("DELETE FROM purchase_history WHERE local_id = ? AND id <> ?",
+                               (item["localID"], item["id"]))
+                    db.execute("""INSERT INTO purchase_history VALUES (?, ?, ?, ?, ?)
+                               ON CONFLICT(id) DO UPDATE SET local_id = excluded.local_id,
+                               title = excluded.title, purchased_at = excluded.purchased_at, alice_pending = excluded.alice_pending""",
+                               (item["id"], item["localID"], item["title"], item["purchasedAt"], pending))
+                if initialized_at is None:
+                    db.execute("UPDATE purchase_settings SET initialized_at = ? WHERE singleton = 1", (now,))
+                if auto_clear:
+                    midnight = datetime.fromtimestamp(now, LOCAL_TIME).replace(hour=0, minute=0, second=0, microsecond=0)
+                    return int(midnight.timestamp())
+
+
+def purchase_snapshot(payload):
+    if not isinstance(payload, dict):
+        raise InvalidRequest("Invalid purchase snapshot")
+    opened, completed = payload.get("openIDs"), payload.get("completed")
+    if (not isinstance(opened, list) or len(opened) > 2 * MAX_SNAPSHOT_ITEMS
+            or not all(isinstance(key, str) and REMINDER_KEY.fullmatch(key) for key in opened)
+            or not isinstance(completed, list) or len(completed) > MAX_SNAPSHOT_ITEMS):
+        raise InvalidRequest("Invalid purchase snapshot")
+    seen = set(opened)
+    for row in completed:
+        if (not isinstance(row, dict)
+                or not all(isinstance(row.get(field), str) and REMINDER_KEY.fullmatch(row[field])
+                           for field in ("id", "localID"))
+                or not isinstance(row.get("title"), str) or not row["title"].strip() or len(row["title"]) > MAX_ITEM
+                or type(row.get("purchasedAt")) is not int or not 0 < row["purchasedAt"] <= 253402300799):
+            raise InvalidRequest("Invalid completed purchase")
+        ids = {row["id"], row["localID"]}
+        if seen & ids:
+            raise InvalidRequest("Conflicting purchase states")
+        seen.update(ids)
+    return sorted(set(opened)), completed
 
 
 def date_spoken(stamp, now):
@@ -492,12 +580,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.server.mobile.route(
                 self.path.removeprefix(MOBILE_PREFIX), token, self.server.bridge_token, self.read_json
             )
-        if self.path in {"/kupasok/sync/pull", "/kupasok/sync/push", "/kupasok/sync/deduplicate"}:
+        if self.path in {"/kupasok/sync/pull", "/kupasok/sync/push", "/kupasok/sync/deduplicate",
+                         "/kupasok/sync/purchase-settings"}:
             if not token or not hmac.compare_digest(token, self.server.bridge_token):
                 return 401, {"error": "unauthorized"}
             if self.path.endswith("/pull"):
                 return 200, {"commands": self.server.store.pending()}
             payload = self.read_json()
+            if self.path.endswith("/purchase-settings"):
+                return 200, self.server.store.set_purchase_settings(payload)
             if self.path.endswith("/deduplicate"):
                 titles, protected = payload.get("titles"), payload.get("protected")
                 if (not isinstance(titles, list) or len(titles) > MAX_SNAPSHOT_ITEMS
@@ -514,7 +605,10 @@ class Handler(BaseHTTPRequestHandler):
                     or not isinstance(applied, list) or len(applied) > PULL_LIMIT
                     or not all(isinstance(key, str) and re.fullmatch(r"[a-f0-9-]{36}", key) for key in applied)):
                 raise InvalidRequest("Invalid snapshot")
-            self.server.store.receive(items, applied, int(time.time()))
+            purchases = purchase_snapshot(payload["purchases"]) if "purchases" in payload else None
+            clear_before = self.server.store.receive(items, applied, int(time.time()), purchases)
+            if purchases is not None:
+                return 200, {"ok": True, "purchasesSaved": True, "clearBefore": clear_before}
             return 200, {"ok": True}
 
         if self.path == "/kupasok/alice":

@@ -127,11 +127,49 @@ async def clean_alice_duplicates(dialog, store, classifier, titles, max_item, ma
     return titles
 
 
+async def clear_bought_from_alice(dialog, store, titles, max_item, max_items):
+    rules = store.shopping_rules()
+    opened, _, _ = store.read()
+    still_needed = rules.index(opened)
+    changes = 0
+    for item_id, title, purchased_at in store.pending_alice_purchases():
+        key = rules.key(title)
+        while changes < 5:
+            matches = [item for item in titles if rules.key(item) == key]
+            if key in still_needed or not matches:
+                store.finish_alice_purchase(item_id, purchased_at)
+                break
+            target = next((item for item in matches if ALICE_SINGLE_ITEM.fullmatch(item)
+                           and not re.search(r"\bи\b", item, re.IGNORECASE)), None)
+            if target is None:
+                break
+            # A fresh check also cancels work if the item was unchecked while the list was being read.
+            if (item_id, title, purchased_at) not in store.pending_alice_purchases():
+                break
+            try:
+                await dialog._send(f"Удали из списка покупок {target}", timeout=16)
+            except Exception as error:
+                LOG.warning("Alice purchased item removal not acknowledged (%s)", type(error).__name__)
+            changes += 1
+            fresh = await fetch_list(dialog, max_item, max_items)
+            remaining = sum(rules.key(item) == key for item in fresh)
+            titles = fresh
+            if remaining == 0:
+                store.finish_alice_purchase(item_id, purchased_at)
+                break
+            if remaining >= len(matches):
+                break
+    if changes:
+        LOG.info("Alice purchased items cleanup attempted %d changes", changes)
+    return titles
+
+
 async def sync_once(dialog, store, classifier, max_item, max_items, not_sent=()):
     async def reconcile(clean=False):
         titles = await fetch_list(dialog, max_item, max_items)
         if clean:
             titles = await clean_alice_duplicates(dialog, store, classifier, titles, max_item, max_items)
+            titles = await clear_bought_from_alice(dialog, store, titles, max_item, max_items)
         state = store.shopping_comparison(int(time.time()))
         if not state:
             return len(titles), None
@@ -177,11 +215,14 @@ async def poll(credential, store, classifier, max_item, max_items):
         healthy = False
         failures = 0
         while True:
+            draining = False
             try:
                 if not healthy and not await session.login_token(token):
                     raise PermissionError()
+                pending_before = len(store.pending_alice_purchases())
                 count, incoming, outgoing = await sync_once(dialog, store, classifier, max_item, max_items,
                                                             not_sent=(ClientConnectorError,))
+                draining = 0 < len(store.pending_alice_purchases()) < pending_before
                 if not healthy or incoming or outgoing:
                     LOG.info("Alice shopping sync read %d items, queued %d for iCloud and %d for Alice",
                              count, incoming, outgoing)
@@ -192,7 +233,7 @@ async def poll(credential, store, classifier, max_item, max_items):
                 failures += 1
                 if failures == 1 or failures % 10 == 0:
                     LOG.warning("Alice shopping import failed (%s)", type(error).__name__)
-            await asyncio.sleep(60 if failures < 3 else 300)
+            await asyncio.sleep(5 if draining else 60 if failures < 3 else 300)
 
 
 def start(credential, store, classifier, max_item, max_items):

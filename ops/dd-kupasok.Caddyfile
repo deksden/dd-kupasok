@@ -1,5 +1,5 @@
 @kupasok {
-  path /kupasok/alice /kupasok/sync/pull /kupasok/sync/push /kupasok/mobile/v1/pairing/issue /kupasok/mobile/v1/pairing/redeem /kupasok/mobile/v1/groups /kupasok/mobile/v1/classify /kupasok/mobile/v1/classification/settings /kupasok/mobile/v1/shopping/rules /kupasok/mobile/v1/logout
+  path /kupasok/alice /kupasok/sync/pull /kupasok/sync/push /kupasok/sync/purchase-settings /kupasok/mobile/v1/pairing/issue /kupasok/mobile/v1/pairing/redeem /kupasok/mobile/v1/groups /kupasok/mobile/v1/classify /kupasok/mobile/v1/classification/settings /kupasok/mobile/v1/shopping/rules /kupasok/mobile/v1/logout
   method POST
 }
 @kupasokDeduplicate {

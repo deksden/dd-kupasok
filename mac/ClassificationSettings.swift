@@ -21,10 +21,25 @@ struct ClassificationSettingsView: View {
     @State private var busy = false
     @State private var error: String?
     @State private var showingRules = false
+    @State private var autoClear: Bool?
+    @State private var savingAutoClear = false
+    @State private var autoClearError: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             LoginSettingsView()
+            Toggle("Очищать купленные на следующий день", isOn: Binding(
+                get: { autoClear ?? false },
+                set: { enabled in Task { await loadAutoClear(save: enabled) } }
+            ))
+            .disabled(autoClear == nil || savingAutoClear)
+            .help("По времени Калининграда, когда Купасок на Mac синхронизируется с сервером")
+            if let autoClearError {
+                HStack {
+                    Text(autoClearError).foregroundStyle(.red)
+                    Button("Повторить") { Task { await loadAutoClear() } }.disabled(savingAutoClear)
+                }
+            }
             Divider()
             HStack {
                 Text("Классификация покупок").font(.title2.weight(.semibold))
@@ -46,6 +61,7 @@ struct ClassificationSettingsView: View {
         .padding(24)
         .frame(width: 480, alignment: .leading)
         .task { await load() }
+        .task { await loadAutoClear() }
         .sheet(isPresented: $showingRules) { ShoppingRulesView(sync: sync) }
     }
 
@@ -104,6 +120,18 @@ struct ClassificationSettingsView: View {
             choose(response.model, in: response)
         } catch {
             self.error = selection == nil ? "Не удалось загрузить настройки сервера." : "Не удалось сохранить модель."
+        }
+    }
+
+    private func loadAutoClear(save selection: Bool? = nil) async {
+        guard !savingAutoClear else { return }
+        savingAutoClear = true
+        defer { savingAutoClear = false }
+        do {
+            autoClear = try await sync.purchaseSettings(autoClear: selection).autoClear
+            autoClearError = nil
+        } catch {
+            autoClearError = selection == nil ? "Не удалось загрузить автоочистку." : "Не удалось сохранить автоочистку."
         }
     }
 }

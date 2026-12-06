@@ -1,3 +1,4 @@
+import CryptoKit
 import EventKit
 import Foundation
 
@@ -5,7 +6,7 @@ let listTitle = "Купить"
 private let markerPrefix = "Kupasok command: "
 
 enum BridgeError: String, Error {
-    case invalidConfiguration, permission, listMissing, readFailed, serverRejected, invalidCommand
+    case invalidConfiguration, permission, listMissing, readFailed, serverRejected, invalidCommand, purchaseHistoryUnavailable
 }
 
 struct Configuration: Decodable {
@@ -38,10 +39,29 @@ private struct Pull: Decodable {
 private struct Snapshot: Encodable {
     let items: [String]
     let applied: [String]
+    let purchases: PurchaseSnapshot
+}
+
+private struct PurchaseSnapshot: Encodable {
+    let openIDs: [String]
+    let completed: [CompletedPurchase]
+}
+
+private struct CompletedPurchase: Encodable {
+    let id: String
+    let localID: String
+    let title: String
+    let purchasedAt: Int64
 }
 
 private struct Acknowledgment: Decodable {
     let ok: Bool
+    let purchasesSaved: Bool?
+    let clearBefore: Int64?
+}
+
+struct PurchaseSettings: Codable {
+    let autoClear: Bool
 }
 
 private struct DuplicateScan: Encodable {
@@ -77,6 +97,10 @@ private func purchaseKey(_ title: String) -> String {
     title.precomposedStringWithCanonicalMapping.lowercased()
         .replacingOccurrences(of: "ё", with: "е")
         .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+}
+
+private func reminderKey(_ value: String) -> String {
+    SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
 }
 
 @MainActor
@@ -168,6 +192,12 @@ final class Bridge {
         return try await api.post(path, token: config.token)
     }
 
+    func purchaseSettings(autoClear: Bool?) async throws -> PurchaseSettings {
+        let body = if let autoClear { try JSONEncoder().encode(PurchaseSettings(autoClear: autoClear)) }
+                   else { Data("{}".utf8) }
+        return try await post("purchase-settings", body: body)
+    }
+
     func shoppingModel(defaults: UserDefaults) -> ShoppingModel {
         ShoppingModel(store: ReminderStore(sourceType: nil), api: MobileAPI(transport: api), defaults: defaults,
                       fixedListID: config.listID, bridgeToken: config.token)
@@ -177,6 +207,59 @@ final class Bridge {
         reminders.filter { !$0.isCompleted }
             .sorted { ($0.creationDate ?? .distantPast, $0.calendarItemIdentifier) <
                       ($1.creationDate ?? .distantPast, $1.calendarItemIdentifier) }
+    }
+
+    private func purchaseSnapshot(_ reminders: [EKReminder]) -> (PurchaseSnapshot, Set<String>) {
+        let identities = reminders.map { reminder -> (stable: String, local: String) in
+            let local = reminderKey("local:" + reminder.calendarItemIdentifier)
+            guard let external = reminder.calendarItemExternalIdentifier, !external.isEmpty,
+                  let created = reminder.creationDate else { return (local, local) }
+            return (reminderKey("icloud:\(external):\(created.timeIntervalSince1970)"), local)
+        }
+        let counts = Dictionary(grouping: identities, by: \.stable)
+        var openIDs: [String] = []
+        var completed: [CompletedPurchase] = []
+        var reported = Set<String>()
+        for (reminder, keys) in zip(reminders, identities) {
+            let id = counts[keys.stable]?.count == 1 ? keys.stable : keys.local
+            if !reminder.isCompleted {
+                openIDs.append(keys.local)
+                if id != keys.local { openIDs.append(id) }
+                continue
+            }
+            guard let date = reminder.completionDate, date.timeIntervalSince1970 >= 1,
+                  let title = reminder.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else {
+                continue
+            }
+            let shortened = String(String.UnicodeScalarView(title.unicodeScalars.prefix(180)))
+            completed.append(CompletedPurchase(id: id, localID: keys.local, title: shortened,
+                                               purchasedAt: Int64(date.timeIntervalSince1970)))
+            reported.insert(reminder.calendarItemIdentifier)
+        }
+        return (PurchaseSnapshot(openIDs: openIDs, completed: completed), reported)
+    }
+
+    private func clearPurchased(_ recorded: [EKReminder], selected: Set<String>, before: Int64?) async throws -> Set<String> {
+        let candidates = recorded.compactMap { reminder -> (id: String, date: Date, title: String)? in
+            let id = reminder.calendarItemIdentifier
+            guard let date = reminder.completionDate, let title = reminder.title,
+                  selected.contains(id) || before.map({ date.timeIntervalSince1970 < Double($0) }) == true else {
+                return nil
+            }
+            return (id, date, title)
+        }
+        guard !candidates.isEmpty else { return [] }
+        let list = try target()
+        let latest = try await reminders(in: list)
+        let byID = Dictionary(latest.map { ($0.calendarItemIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
+        let removed = try candidates.compactMap { candidate -> String? in
+            guard let fresh = byID[candidate.id], fresh.isCompleted,
+                  fresh.completionDate == candidate.date, fresh.title == candidate.title else { return nil }
+            try store.remove(fresh, commit: false)
+            return candidate.id
+        }
+        if !removed.isEmpty { try store.commit() }
+        return Set(removed)
     }
 
     private func hasReminderDetails(_ reminder: EKReminder) -> Bool {
@@ -285,7 +368,7 @@ final class Bridge {
     }
 
     @discardableResult
-    func synchronize() async throws -> Int {
+    func synchronize(clearSelected: Set<String> = []) async throws -> Int {
         guard EKEventStore.authorizationStatus(for: .reminder) == .fullAccess else {
             throw BridgeError.permission
         }
@@ -342,17 +425,30 @@ final class Bridge {
             reminder.title.flatMap { $0.isEmpty ? nil : $0 }
         }
         let titles = items.map { String(String.UnicodeScalarView($0.unicodeScalars.prefix(180))) }
-        let body = try JSONEncoder().encode(Snapshot(items: titles, applied: applied))
-        let ack: Acknowledgment = try await post("push", body: body)
-        guard ack.ok else { throw BridgeError.serverRejected }
+        let (purchases, reported) = purchaseSnapshot(current)
+        var savedPurchases = true
+        var clearBefore: Int64?
+        for offset in stride(from: 0, to: max(1, purchases.completed.count), by: 500) {
+            let batch = Array(purchases.completed[offset..<min(offset + 500, purchases.completed.count)])
+            let snapshot = PurchaseSnapshot(openIDs: purchases.openIDs, completed: batch)
+            let body = try JSONEncoder().encode(Snapshot(items: titles, applied: applied, purchases: snapshot))
+            let ack: Acknowledgment = try await post("push", body: body)
+            guard ack.ok else { throw BridgeError.serverRejected }
+            savedPurchases = savedPurchases && ack.purchasesSaved == true
+            clearBefore = ack.clearBefore
+        }
         if !applied.isEmpty {
             for key in applied {
                 if let id = UUID(uuidString: key) { receipts.removeValue(forKey: id) }
             }
             try saveReceipts(receipts)
         }
+        if !clearSelected.isEmpty && !savedPurchases { throw BridgeError.purchaseHistoryUnavailable }
+        let removedIDs = savedPurchases ? try await clearPurchased(
+            current.filter { reported.contains($0.calendarItemIdentifier) }, selected: clearSelected, before: clearBefore
+        ) : []
         do {
-            try await sections.run(listID: config.listID, reminders: current)
+            try await sections.run(listID: config.listID, reminders: current.filter { !removedIDs.contains($0.calendarItemIdentifier) })
             sectionsProblem = nil
         } catch {
             sectionsProblem = "Не удалось обновить разделы в «Напоминаниях»."

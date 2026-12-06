@@ -16,7 +16,9 @@ struct ShoppingListView: View {
     @ViewBuilder
     private var purchases: some View {
         if let shopping = model.shopping {
-            MacPurchasesView(model: shopping)
+            MacPurchasesView(model: shopping, isSyncing: model.isSyncing) { selection in
+                model.syncNow(clearSelected: selection)
+            }
         } else {
             ContentUnavailableView("Список недоступен", systemImage: "basket",
                                    description: Text(model.problem ?? "Откройте окно снова после настройки Купаска."))
