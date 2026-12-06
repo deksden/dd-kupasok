@@ -11,10 +11,11 @@ from unittest.mock import AsyncMock, patch
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from alice_import import UnrecognizedList, find_aliases, parse_list, purchase_index, sync_once
+from alice_import import UnrecognizedList, find_aliases, parse_list, sync_once
 from kupasok import FRESH_FOR, make_server
 from classification import decorated
 from mobile import ATTEMPT_WINDOW, CODE_ALPHABET, MAX_FAILED_ATTEMPTS
+from shopping_rules import BUILTIN_RULES
 
 BRIDGE = "test-bridge-token-" * 3
 OWNER = "sample-owner-token"
@@ -107,8 +108,8 @@ class ShoppingFlow(unittest.TestCase):
     def test_decision_model_skips_high_confidence_alias_with_matching_amount(self):
         classifier = self.server.mobile.classifier
         classifier.key = "test-key"
-        icloud = purchase_index(["картофель", "молоко 2 л"])
-        alice = purchase_index(["картошка", "молоко 1 л"])
+        icloud = BUILTIN_RULES.index(["картофель", "молоко 2 л"])
+        alice = BUILTIN_RULES.index(["картошка", "молоко 1 л"])
         self.server.store.receive(list(icloud.values()), [], 10)
         with patch.object(classifier, "openrouter", return_value={"answers": {"match": {
             "choice": "same", "probabilities": {"same": 0.97},
@@ -131,6 +132,37 @@ class ShoppingFlow(unittest.TestCase):
         for reply in ("Окей, поехали.", "Пусто?", "2) хлеб", "1) молоко\n3) молоко", "1) " + "х" * 181):
             with self.subTest(reply=reply), self.assertRaises(UnrecognizedList):
                 parse_list(reply, 180, 100)
+
+    def test_shopping_rules_apply_to_classification_and_pairing_without_model(self):
+        base = "mobile/v1/"
+        endpoint = base + "shopping/rules"
+        self.assertEqual(self.post(endpoint, {}, OWNER)[0], 401)
+        _, issued = self.post(base + "pairing/issue", {}, BRIDGE)
+        _, device = self.post(base + "pairing/redeem", {"code": issued["code"]})
+        self.assertEqual(self.post(endpoint, {}, device["token"])[0], 401)
+        _, default = self.post(endpoint, {}, BRIDGE)
+        _, catalog = self.post(base + "groups", {}, BRIDGE)
+        foam = "Пенка для умывания mixit"
+        store = self.server.store
+        store.receive(["йогурт тема"], [], 20)
+        self.assertEqual(store.reconcile_shopping(["Тёма"], 20), (0, 0))
+        self.assertEqual(BUILTIN_RULES.index(["Тёма", "йогурт Тёма"]), {"йогурт тема": "йогурт Тёма"})
+        titles = {"titles": [foam, "Тёма"]}
+        self.assertEqual([item["groupID"] for item in self.post(base + "classify", titles, BRIDGE)[1]["items"]],
+                         ["household", "dairy"])
+        updated = dict(default, aliases=default["aliases"] + "\nБатон = белый хлеб",
+                       categories=default["categories"] + "\nБытовая химия и хозяйственные товары = бальзам для губ")
+        self.assertEqual(self.post(endpoint, dict(updated, aliases="Молоко 1 л = молоко 2 л"), BRIDGE)[0], 400)
+        self.assertEqual(self.post(endpoint, updated, BRIDGE), (200, updated))
+        self.assertNotEqual(self.post(base + "groups", {}, BRIDGE)[1]["revision"], catalog["revision"])
+        self.stop()
+        self.start()
+        self.assertEqual(self.post(endpoint, {}, BRIDGE), (200, updated))
+        store = self.server.store
+        store.receive(["Батон"], [], 25)
+        self.assertEqual(store.reconcile_shopping(["белый хлеб"], 25), (0, 0))
+        result = self.post(base + "classify", {"titles": ["Бальзам для губ"]}, BRIDGE)[1]
+        self.assertEqual(result["items"][0]["groupID"], "household")
 
     def test_mobile_pairing_and_scope(self):
         v1 = "mobile/v1/"

@@ -13,8 +13,9 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zoneinfo import ZoneInfo
-from alice_import import purchase_index, purchase_key
+from classification import CATEGORY_IDS
 from mobile import Mobile, PREFIX as MOBILE_PREFIX
+from shopping_rules import BUILTIN_RULES, ShoppingRules
 
 LIST_COMMANDS = {
     "список", "список покупок", "мой список покупок",
@@ -135,6 +136,10 @@ class Store:
                     title TEXT NOT NULL,
                     attempted_at INTEGER
                 );
+                CREATE TABLE IF NOT EXISTS shopping_rules (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                    rules TEXT NOT NULL
+                );
             """)
 
     @contextmanager
@@ -171,25 +176,50 @@ class Store:
                 commands.append(command)
             return commands
 
-    @staticmethod
-    def shopping_state(db, now):
+    def shopping_rules(self, db=None):
+        if db is None:
+            with self.db() as connection:
+                return self.shopping_rules(connection)
+        row = db.execute("SELECT rules FROM shopping_rules WHERE singleton = 1").fetchone()
+        return ShoppingRules(json.loads(row[0])) if row else BUILTIN_RULES
+
+    def update_shopping_rules(self, payload):
+        if not payload:
+            return self.shopping_rules().values
+        rules = ShoppingRules(payload)
+        if any(category not in CATEGORY_IDS for category, _ in rules.categories):
+            raise InvalidRequest("Unknown shopping category")
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("INSERT INTO shopping_rules VALUES (1, ?) "
+                       "ON CONFLICT(singleton) DO UPDATE SET rules = excluded.rules", (rules.serialized,))
+            # Preserve the send status when two outstanding entries become aliases.
+            outbox = db.execute("SELECT title, attempted_at FROM alice_shopping_outbox "
+                                "ORDER BY attempted_at IS NULL, rowid").fetchall()
+            db.execute("DELETE FROM alice_shopping_outbox")
+            db.executemany("INSERT OR IGNORE INTO alice_shopping_outbox VALUES (?, ?, ?)",
+                           ((rules.key(title), title, attempt) for title, attempt in outbox))
+        return rules.values
+
+    def shopping_state(self, db, now):
         source = db.execute("SELECT items, received_at FROM snapshot WHERE singleton = 1").fetchone()
         if not source or not 0 <= now - source[1] <= SHOPPING_MAX_AGE:
             return None
-        icloud = purchase_index(json.loads(source[0]))
+        rules = self.shopping_rules(db)
+        raw_icloud = json.loads(source[0])
+        icloud = rules.index(raw_icloud)
         last_icloud = db.execute("SELECT titles FROM icloud_shopping_snapshot").fetchone()
         last_alice = db.execute("SELECT titles FROM alice_shopping_snapshot").fetchone() if last_icloud else None
         outbox = dict(db.execute("SELECT purchase, title FROM alice_shopping_outbox"))
-        return (icloud, set(json.loads(last_icloud[0])) if last_icloud else set(),
-                set(json.loads(last_alice[0])) if last_alice else set(), outbox)
+        return (icloud, set(rules.index(json.loads(last_icloud[0]))) if last_icloud else set(),
+                set(rules.index(json.loads(last_alice[0]))) if last_alice else set(), outbox, rules, raw_icloud)
 
     def shopping_comparison(self, now):
         with self.db() as db:
             db.execute("BEGIN")
             return self.shopping_state(db, now)
 
-    def reconcile_shopping(self, titles, now, aliases=(), expected_icloud=None):
-        alice = purchase_index(titles)
+    def reconcile_shopping(self, titles, now, aliases=(), expected_icloud=None, expected_rules=None):
         equivalent = {}
         for first, second in aliases:
             equivalent.setdefault(first, set()).add(second)
@@ -203,8 +233,11 @@ class Store:
             state = self.shopping_state(db, now)
             if not state or (expected_icloud is not None and state[0] != expected_icloud):
                 return None
-            icloud, seen_icloud, seen_alice, outbox = state
-            waiting = {purchase_key(row[0]) for row in db.execute(
+            icloud, seen_icloud, seen_alice, outbox, rules, raw_icloud = state
+            if expected_rules is not None and rules.revision != expected_rules:
+                return None
+            alice = rules.index(titles)
+            waiting = {rules.key(row[0]) for row in db.execute(
                 "SELECT title FROM additions WHERE applied_at IS NULL"
             )}
             to_icloud = 0
@@ -226,10 +259,10 @@ class Store:
                 to_alice += 1
             db.execute("INSERT INTO alice_shopping_snapshot VALUES (1, ?) "
                        "ON CONFLICT(singleton) DO UPDATE SET titles = excluded.titles",
-                       (json.dumps(list(alice)),))
+                       (json.dumps(titles),))
             db.execute("INSERT INTO icloud_shopping_snapshot VALUES (1, ?) "
                        "ON CONFLICT(singleton) DO UPDATE SET titles = excluded.titles",
-                       (json.dumps(list(icloud)),))
+                       (json.dumps(raw_icloud),))
             return to_icloud, to_alice
 
     def claim_alice_write(self, now):
@@ -270,11 +303,13 @@ class Store:
                 if not row:
                     raise InvalidRequest("Unknown command")
                 if row[0].startswith(ALICE_IMPORT_PREFIX):
-                    imported.add(purchase_key(row[1]))
+                    imported.add(row[1])
             if imported:
                 baseline = db.execute("SELECT titles FROM icloud_shopping_snapshot").fetchone()
                 if baseline:
-                    known = set(json.loads(baseline[0])) | (imported & purchase_index(items).keys())
+                    rules = self.shopping_rules(db)
+                    confirmed = rules.index(imported).keys() & rules.index(items).keys()
+                    known = set(json.loads(baseline[0])) | {item for item in items if rules.key(item) in confirmed}
                     db.execute("UPDATE icloud_shopping_snapshot SET titles = ?", (json.dumps(sorted(known)),))
             db.execute(
                 """INSERT INTO snapshot VALUES (1, ?, ?)

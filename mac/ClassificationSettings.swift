@@ -20,12 +20,17 @@ struct ClassificationSettingsView: View {
     @State private var model = ""
     @State private var busy = false
     @State private var error: String?
+    @State private var showingRules = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             LoginSettingsView()
             Divider()
-            Text("Классификация покупок").font(.title2.weight(.semibold))
+            HStack {
+                Text("Классификация покупок").font(.title2.weight(.semibold))
+                Spacer()
+                Button("Правила покупок…") { showingRules = true }
+            }
             if let settings {
                 settingsForm(settings)
             } else if error == nil {
@@ -41,6 +46,7 @@ struct ClassificationSettingsView: View {
         .padding(24)
         .frame(width: 480, alignment: .leading)
         .task { await load() }
+        .sheet(isPresented: $showingRules) { ShoppingRulesView(sync: sync) }
     }
 
     private func settingsForm(_ settings: ClassificationSettings) -> some View {

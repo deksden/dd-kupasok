@@ -144,6 +144,14 @@ final class Bridge {
         return try await api.post("kupasok/mobile/v1/classification/settings", token: config.token, body: body)
     }
 
+    func shoppingRules(_ rules: ShoppingRules?) async throws -> ShoppingRules {
+        let path = "kupasok/mobile/v1/shopping/rules"
+        if let rules {
+            return try await api.post(path, token: config.token, body: JSONEncoder().encode(rules))
+        }
+        return try await api.post(path, token: config.token)
+    }
+
     func shoppingModel(defaults: UserDefaults) -> ShoppingModel {
         ShoppingModel(store: ReminderStore(sourceType: nil), api: MobileAPI(transport: api), defaults: defaults,
                       fixedListID: config.listID, bridgeToken: config.token)

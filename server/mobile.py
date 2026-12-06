@@ -9,7 +9,7 @@ import time
 from classification import GROUPS, Classifier
 
 PREFIX = "/kupasok/mobile/v1/"
-ROUTES = frozenset(("pairing/issue", "pairing/redeem", "groups", "classify", "classification/settings", "logout"))
+ROUTES = frozenset(("pairing/issue", "pairing/redeem", "groups", "classify", "classification/settings", "shopping/rules", "logout"))
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 CODE_LENGTH = 6
 CODE_TTL = 10 * 60
@@ -103,9 +103,11 @@ class Mobile:
                 return 429, {"error": "too_many_attempts"}
             return (200, result) if result else (401, DENIED)
 
-        if path == "classification/settings":
+        if path in {"classification/settings", "shopping/rules"}:
             if not token or not hmac.compare_digest(token, bridge_token):
                 return 401, DENIED
+            if path == "shopping/rules":
+                return 200, self.store.update_shopping_rules(read_body())
             return self.classifier.settings(read_body())
 
         is_bridge = path in {"groups", "classify"} and bool(token) and hmac.compare_digest(token, bridge_token)

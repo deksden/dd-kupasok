@@ -3,27 +3,17 @@ import json
 import logging
 import re
 import time
-import unicodedata
 from difflib import SequenceMatcher
 from threading import Thread
 from urllib.error import URLError
 
 from classification import decorated
+from shopping_rules import BUILTIN_RULES, DIGITS, alice_title
 
 
 LOG = logging.getLogger(__name__)
 QUERIES = ("Покажи список покупок", "Что в моём списке покупок")
 ENTRY = re.compile(r"^\s*([1-9][0-9]*)\)\s+(.+?)\s*$")
-NUMBERS = dict(zip(
-    "один два три четыре пять шесть семь восемь девять десять одиннадцать двенадцать тринадцать "
-    "четырнадцать пятнадцать шестнадцать семнадцать восемнадцать девятнадцать двадцать".split(),
-    map(str, range(1, 21)),
-))
-NUMBERS.update(одна="1", одну="1", две="2")
-UNITS = {"бутылка": "бут", "бутылки": "бут", "бутылок": "бут", "штука": "шт", "штуки": "шт", "штук": "шт"}
-DECIMAL_COMMA = re.compile(r"(?<=\d),(?=\d)")
-SEPARATORS = re.compile(r"[,;:]")
-DIGITS = re.compile(r"\d+(?:\.\d+)?")
 EMPTY = re.compile(
     r"(?:\bсписок покупок (?:пока )?пуст\b|\bв (?:вашем |твоём |моём )?списке покупок "
     r"(?:пока )?(?:пусто|ничего нет|нет ни одного (?:товара|пункта)|0 товаров)\b)",
@@ -35,24 +25,7 @@ class UnrecognizedList(Exception):
     pass
 
 
-def alice_title(title):
-    return " ".join(SEPARATORS.sub(" ", DECIMAL_COMMA.sub(".", title)).split())
-
-
-def purchase_key(title):
-    words = alice_title(unicodedata.normalize("NFC", title)).lower().replace("ё", "е").split()
-    return " ".join(NUMBERS.get(word, UNITS.get(word, word)) for word in words)
-
-
-def purchase_index(titles):
-    purchases = {}
-    for title in titles:
-        if key := purchase_key(title):
-            purchases.setdefault(key, title)
-    return purchases
-
-
-def find_aliases(classifier, alice, icloud, seen_alice, seen_icloud, outbox):
+def find_aliases(classifier, alice, icloud, seen_alice, seen_icloud, outbox, rules=BUILTIN_RULES):
     if not classifier.key:
         return set()
     model = classifier.selected_model()
@@ -62,7 +35,7 @@ def find_aliases(classifier, alice, icloud, seen_alice, seen_icloud, outbox):
     if not (new_alice or new_icloud):
         return set()
     titles = alice | local
-    groups = {key: decorated(title)["groupID"] for key, title in titles.items()}
+    groups = {key: decorated(title, rules)["groupID"] for key, title in titles.items()}
     numerals = {key: DIGITS.findall(key) for key in groups}
     candidates = {}
     for target, changed in ((local, new_alice), (alice, new_icloud)):
@@ -80,7 +53,7 @@ def find_aliases(classifier, alice, icloud, seen_alice, seen_icloud, outbox):
     aliases = set()
     for first, second in sorted(candidates, key=candidates.get, reverse=True)[:16]:
         try:
-            if classifier.same_purchase(titles[first], titles[second], model):
+            if classifier.same_purchase(titles[first], titles[second], model, rules.model_guidance):
                 aliases.add((first, second))
         except (URLError, OSError, ValueError, KeyError, TypeError, AttributeError):
             LOG.warning("Shopping comparison model unavailable")
@@ -118,10 +91,11 @@ async def sync_once(dialog, store, classifier, max_item, max_items, not_sent=())
         state = store.shopping_comparison(int(time.time()))
         if not state:
             return len(titles), None
-        icloud, seen_icloud, seen_alice, outbox = state
-        aliases = await asyncio.to_thread(find_aliases, classifier, purchase_index(titles), icloud,
-                                          seen_alice, seen_icloud, outbox)
-        return len(titles), store.reconcile_shopping(titles, int(time.time()), aliases, expected_icloud=icloud)
+        icloud, seen_icloud, seen_alice, outbox, rules, _ = state
+        aliases = await asyncio.to_thread(find_aliases, classifier, rules.index(titles), icloud,
+                                          seen_alice, seen_icloud, outbox, rules)
+        return len(titles), store.reconcile_shopping(titles, int(time.time()), aliases,
+                                                    expected_icloud=icloud, expected_rules=rules.revision)
 
     count, queued = await reconcile()
     incoming, outgoing = queued or (0, 0)

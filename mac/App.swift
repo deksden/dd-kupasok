@@ -64,6 +64,17 @@ final class SyncModel: ObservableObject {
         return settings
     }
 
+    func shoppingRules(_ rules: ShoppingRules? = nil) async throws -> ShoppingRules {
+        let bridge = try self.bridge ?? Bridge(configURL: configURL)
+        self.bridge = bridge
+        let result = try await bridge.shoppingRules(rules)
+        if rules != nil {
+            await shopping?.reload()
+            syncNow()
+        }
+        return result
+    }
+
     func prepareShopping() {
         guard shopping == nil else { return }
         do {
@@ -126,6 +137,19 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         appMenu.addItem(menuItem("Выйти из Купаска", #selector(quit), key: "q"))
         appItem.submenu = appMenu
         mainMenu.addItem(appItem)
+
+        let editItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Правка")
+        editMenu.addItem(withTitle: "Отменить", action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = editMenu.addItem(withTitle: "Повторить", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Вырезать", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Скопировать", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Вставить", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Выбрать всё", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+        mainMenu.addItem(editItem)
         NSApp.mainMenu = mainMenu
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
