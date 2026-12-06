@@ -10,6 +10,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from alice_import import UnrecognizedList, parse_list
 from kupasok import FRESH_FOR, make_server
 from classification import decorated
 from mobile import ATTEMPT_WINDOW, CODE_ALPHABET, MAX_FAILED_ATTEMPTS
@@ -62,6 +63,33 @@ class ShoppingFlow(unittest.TestCase):
             "session": {"session_id": "fixture", "message_id": message},
             "meta": {"interfaces": {"account_linking": {}}},
         }, token)[1]
+
+    def test_alice_native_list_only_queues_new_purchases(self):
+        store = self.server.store
+        self.assertEqual(store.import_alice_shopping(["хлеб", "молоко"]), 0)
+        self.assertEqual(self.post("sync/pull", {}, BRIDGE), (200, {"commands": []}))
+        store.enqueue("skill:already-pending", "Макароны")
+        self.assertEqual(store.import_alice_shopping(["Молоко", "ХЛЕБ", "  макароны", "Тёртый сыр", "тертый  Сыр"]), 1)
+        self.stop()
+        self.start()
+        store = self.server.store
+        self.assertEqual(store.import_alice_shopping(["Тертый сыр", "Молоко", "хлеб", "макароны"]), 0)
+        commands = self.post("sync/pull", {}, BRIDGE)[1]["commands"]
+        self.assertEqual([command["title"] for command in commands], ["Макароны", "Тёртый сыр"])
+        self.assertNotIn("skipExisting", commands[0])
+        self.assertIs(commands[1]["skipExisting"], True)
+        self.assertEqual(self.post("sync/push", {"items": ["Макароны", "Тёртый сыр"],
+                                                  "applied": [command["id"] for command in commands]}, BRIDGE)[0], 200)
+        self.assertEqual(store.import_alice_shopping([]), 0)
+        self.assertEqual(store.import_alice_shopping(["Тёртый сыр"]), 1)
+        self.assertNotEqual(store.pending()[0]["id"], commands[1]["id"])
+
+    def test_alice_native_list_rejects_unrecognized_and_partial_replies(self):
+        self.assertEqual(parse_list("В списке покупок:\n1) хлеб\n2) молоко\n", 180, 100), ["хлеб", "молоко"])
+        self.assertEqual(parse_list("Ваш список покупок пока пуст.", 180, 100), [])
+        for reply in ("Окей, поехали.", "Пусто?", "2) хлеб", "1) молоко\n3) молоко", "1) " + "х" * 181):
+            with self.subTest(reply=reply), self.assertRaises(UnrecognizedList):
+                parse_list(reply, 180, 100)
 
     def test_mobile_pairing_and_scope(self):
         v1 = "mobile/v1/"

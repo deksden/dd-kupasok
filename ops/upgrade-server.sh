@@ -14,7 +14,8 @@ test -f "$app/kupasok.py" && test -f "$unit" && test -f "$fragment" && test -f "
 backup=$(mktemp -d "/var/backups/$service.XXXXXXXX")
 chmod 700 "$backup"
 sqlite3 "$database" ".backup '$backup/kupasok.sqlite3'"
-for file in "$app/kupasok.py" "$app/mobile.py" "$app/classification.py" "$unit" "$fragment" "$settings"; do
+files=("$app/kupasok.py" "$app/mobile.py" "$app/classification.py" "$app/alice_import.py" "$unit" "$fragment" "$settings")
+for file in "${files[@]}"; do
   if [[ -f "$file" ]]; then cp -p "$file" "$backup/$(basename "$file")"; fi
 done
 
@@ -22,7 +23,7 @@ rollback() {
   local result=$?
   trap - EXIT
   if (( result != 0 )); then
-    for file in "$app/kupasok.py" "$app/mobile.py" "$app/classification.py" "$unit" "$fragment" "$settings"; do
+    for file in "${files[@]}"; do
       local saved="$backup/$(basename "$file")"
       if [[ -f "$saved" ]]; then
         cp -p "$saved" "$file"
@@ -39,7 +40,7 @@ rollback() {
 }
 trap rollback EXIT
 
-install -m 644 "$source_dir/kupasok.py" "$source_dir/mobile.py" "$source_dir/classification.py" "$app/"
+install -m 644 "$source_dir/kupasok.py" "$source_dir/mobile.py" "$source_dir/classification.py" "$source_dir/alice_import.py" "$app/"
 install -m 644 "$source_dir/$service.service" "$unit"
 install -m 644 "$source_dir/$service.Caddyfile" "$fragment"
 if [[ -f "$source_dir/openrouter" ]]; then install -m 600 "$source_dir/openrouter" "$settings"; fi

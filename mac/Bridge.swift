@@ -28,6 +28,7 @@ struct Configuration: Decodable {
 private struct Command: Decodable {
     let id: String
     let title: String
+    let skipExisting: Bool?
 }
 
 private struct Pull: Decodable {
@@ -56,6 +57,12 @@ private struct Receipt: Codable {
         reminder.calendarItemIdentifier == localID ||
             (externalID != nil && externalID == reminder.calendarItemExternalIdentifier)
     }
+}
+
+private func purchaseKey(_ title: String) -> String {
+    title.precomposedStringWithCanonicalMapping.lowercased()
+        .replacingOccurrences(of: "ё", with: "е")
+        .split(whereSeparator: \.isWhitespace).joined(separator: " ")
 }
 
 @MainActor
@@ -192,37 +199,48 @@ final class Bridge {
         guard EKEventStore.authorizationStatus(for: .reminder) == .fullAccess else {
             throw BridgeError.permission
         }
+        let pull: Pull = try await post("pull", body: Data("{}".utf8))
         store.reset()
         let list = try target()
         let previous = try await reminders(in: list)
         let previousItems = openItems(previous)
         var receipts = try readReceipts()
         try migrateLegacyNotes(in: previous, receipts: &receipts)
-        let pull: Pull = try await post("pull", body: Data("{}".utf8))
         var applied: [String] = []
         var staged = false
+        var reused = false
+        var openByTitle = Dictionary(previous.filter { !$0.isCompleted }.map { (purchaseKey($0.title ?? ""), $0) },
+                                     uniquingKeysWith: { first, _ in first })
 
-        for command in pull.commands {
+        let commands = pull.commands.filter { $0.skipExisting != true } + pull.commands.filter { $0.skipExisting == true }
+        for command in commands {
             guard let id = UUID(uuidString: command.id),
                   !command.title.isEmpty, command.title.count <= 180 else {
                 throw BridgeError.invalidCommand
             }
             let exists = receipts[id].map { receipt in previous.contains(where: receipt.matches) } ?? false
             if !exists {
-                let reminder = EKReminder(eventStore: store)
-                reminder.calendar = list
-                reminder.title = command.title
-                try store.save(reminder, commit: false)
-                guard !reminder.calendarItemIdentifier.isEmpty else { throw BridgeError.readFailed }
-                receipts[id] = Receipt(reminder)
-                staged = true
+                let key = purchaseKey(command.title)
+                if command.skipExisting == true, let reminder = openByTitle[key] {
+                    receipts[id] = Receipt(reminder)
+                    reused = true
+                } else {
+                    let reminder = EKReminder(eventStore: store)
+                    reminder.calendar = list
+                    reminder.title = command.title
+                    try store.save(reminder, commit: false)
+                    guard !reminder.calendarItemIdentifier.isEmpty else { throw BridgeError.readFailed }
+                    receipts[id] = Receipt(reminder)
+                    openByTitle[key] = reminder
+                    staged = true
+                }
             }
             applied.append(command.id)
         }
-        if staged {
+        if staged || reused {
             // Keep the EventKit identifiers before committing, so a retry can find items if the app stops before the server reply.
             try saveReceipts(receipts)
-            try store.commit()
+            if staged { try store.commit() }
         }
 
         let current = pull.commands.isEmpty ? previous : try await reminders(in: list)

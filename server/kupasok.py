@@ -1,9 +1,11 @@
 import hmac
 import json
+import logging
 import os
 import re
 import sqlite3
 import time
+import unicodedata
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -94,6 +96,11 @@ MAX_ITEM = 180
 USERINFO_URL = "https://login.yandex.ru/info?format=json"
 TOKEN_FORMAT = re.compile(r"[A-Za-z0-9._~+/-]+={0,2}")
 PULL_LIMIT = 20
+ALICE_IMPORT_PREFIX = "alice-shopping:"
+
+
+def purchase_key(title):
+    return " ".join(unicodedata.normalize("NFC", title).lower().replace("ё", "е").split())
 
 
 class InvalidRequest(Exception):
@@ -117,6 +124,10 @@ class Store:
                     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
                     items TEXT NOT NULL,
                     received_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS alice_shopping_snapshot (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                    titles TEXT NOT NULL
                 );
             """)
 
@@ -143,10 +154,42 @@ class Store:
     def pending(self):
         with self.db() as db:
             rows = db.execute(
-                """SELECT id, title FROM additions WHERE applied_at IS NULL
+                """SELECT id, title, request_key FROM additions WHERE applied_at IS NULL
                    ORDER BY sequence LIMIT ?""", (PULL_LIMIT,)
             )
-            return [{"id": item_id, "title": title} for item_id, title in rows]
+            commands = []
+            for item_id, title, key in rows:
+                command = {"id": item_id, "title": title}
+                if key.startswith(ALICE_IMPORT_PREFIX):
+                    command["skipExisting"] = True
+                commands.append(command)
+            return commands
+
+    def import_alice_shopping(self, titles):
+        current = {}
+        for title in titles:
+            if key := purchase_key(title):
+                current.setdefault(key, title)
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            last = db.execute("SELECT titles FROM alice_shopping_snapshot WHERE singleton = 1").fetchone()
+            added = 0
+            if last:
+                seen = set(json.loads(last[0]))
+                waiting = {purchase_key(row[0]) for row in db.execute(
+                    "SELECT title FROM additions WHERE applied_at IS NULL"
+                )}
+                for key, title in current.items():
+                    if key in seen or key in waiting:
+                        continue
+                    item_id = str(uuid.uuid4())
+                    db.execute("INSERT INTO additions (request_key, id, title) VALUES (?, ?, ?)",
+                               (ALICE_IMPORT_PREFIX + item_id, item_id, title))
+                    added += 1
+            db.execute("INSERT INTO alice_shopping_snapshot VALUES (1, ?) "
+                       "ON CONFLICT(singleton) DO UPDATE SET titles = excluded.titles",
+                       (json.dumps(list(current)),))
+            return added
 
     def read(self):
         with self.db() as db:
@@ -402,6 +445,7 @@ def make_server(address, db_path, bridge_token, client_id="", owner="", verifier
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
     credentials = Path(os.environ["CREDENTIALS_DIRECTORY"])
     token = (credentials / "bridge-token").read_text().strip()
     with make_server(
@@ -410,4 +454,8 @@ if __name__ == "__main__":
         openrouter_key=os.environ.get("OPENROUTER_API_KEY", ""),
         mobile_model=os.environ.get("KUPASOK_MOBILE_MODEL", "perplexity/pplx-decider-v1.3:free"),
     ) as server:
+        if (alice_credential := credentials / "alice-shopping").is_file():
+            from alice_import import start
+
+            start(alice_credential, server.store, MAX_ITEM, MAX_SNAPSHOT_ITEMS)
         server.serve_forever()
