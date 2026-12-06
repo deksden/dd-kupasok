@@ -1,16 +1,17 @@
 """Run in a disposable Linux container with an isolated SQLite database."""
 
+import asyncio
 import json
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from alice_import import UnrecognizedList, parse_list
+from alice_import import UnrecognizedList, find_aliases, parse_list, purchase_index, sync_once
 from kupasok import FRESH_FOR, make_server
 from classification import decorated
 from mobile import ATTEMPT_WINDOW, CODE_ALPHABET, MAX_FAILED_ATTEMPTS
@@ -64,25 +65,65 @@ class ShoppingFlow(unittest.TestCase):
             "meta": {"interfaces": {"account_linking": {}}},
         }, token)[1]
 
-    def test_alice_native_list_only_queues_new_purchases(self):
+    def test_alice_and_icloud_initial_union_then_new_purchases(self):
         store = self.server.store
-        self.assertEqual(store.import_alice_shopping(["хлеб", "молоко"]), 0)
-        self.assertEqual(self.post("sync/pull", {}, BRIDGE), (200, {"commands": []}))
-        store.enqueue("skill:already-pending", "Макароны")
-        self.assertEqual(store.import_alice_shopping(["Молоко", "ХЛЕБ", "  макароны", "Тёртый сыр", "тертый  Сыр"]), 1)
+        now = int(time.time())
+        self.assertIsNone(store.reconcile_shopping(["хлеб", "молоко"], now))
+        store.receive(["Молоко", "Макароны две пачки"], [], now)
+        alice = ["молоко", "хлеб", "Тёртый сыр", "тертый  Сыр"]
+        self.assertEqual(store.reconcile_shopping(alice, now), (2, 1))
         self.stop()
         self.start()
         store = self.server.store
-        self.assertEqual(store.import_alice_shopping(["Тертый сыр", "Молоко", "хлеб", "макароны"]), 0)
+        self.assertEqual(store.reconcile_shopping(alice, now), (0, 0))
         commands = self.post("sync/pull", {}, BRIDGE)[1]["commands"]
-        self.assertEqual([command["title"] for command in commands], ["Макароны", "Тёртый сыр"])
-        self.assertNotIn("skipExisting", commands[0])
+        self.assertEqual([command["title"] for command in commands], ["хлеб", "Тёртый сыр"])
+        self.assertIs(commands[0]["skipExisting"], True)
         self.assertIs(commands[1]["skipExisting"], True)
-        self.assertEqual(self.post("sync/push", {"items": ["Макароны", "Тёртый сыр"],
-                                                  "applied": [command["id"] for command in commands]}, BRIDGE)[0], 200)
-        self.assertEqual(store.import_alice_shopping([]), 0)
-        self.assertEqual(store.import_alice_shopping(["Тёртый сыр"]), 1)
+        self.assertEqual(store.claim_alice_write(now), ("макароны 2 пачки", "Макароны две пачки"))
+        self.assertIsNone(store.claim_alice_write(now + 1))
+        store.receive(["Молоко", "Макароны две пачки", "Тёртый сыр", "хлеб"],
+                      [command["id"] for command in commands], now + 1)
+        self.assertEqual(store.reconcile_shopping(["молоко", "Тертый сыр", "макароны 2 пачки"], now + 1), (0, 0))
+        store.receive(["Молоко", "хлеб"], [], now + 2)
+        self.assertEqual(store.reconcile_shopping(["молоко", "Тертый сыр", "макароны 2 пачки"], now + 2), (0, 0))
+        self.assertIsNone(store.claim_alice_write(now + 2))
+        self.assertEqual(store.reconcile_shopping(["молоко", "макароны 2 пачки"], now + 3), (0, 0))
+        self.assertEqual(store.reconcile_shopping(["молоко", "макароны 2 пачки", "Тёртый сыр"], now + 4), (1, 0))
         self.assertNotEqual(store.pending()[0]["id"], commands[1]["id"])
+
+    def test_alice_write_timeout_is_checked_without_replay(self):
+        store = self.server.store
+        store.receive(["Мясо, 2 кг"], [], int(time.time()))
+        dialog = AsyncMock()
+        dialog._send.side_effect = TimeoutError
+        with patch("alice_import.fetch_list", side_effect=[["молоко"], ["молоко"], ["мясо 2 кг", "молоко"]]):
+            asyncio.run(sync_once(dialog, store, self.server.mobile.classifier, 180, 100))
+            asyncio.run(sync_once(dialog, store, self.server.mobile.classifier, 180, 100))
+        dialog._send.assert_awaited_once_with("Добавь в список покупок Мясо 2 кг", timeout=16)
+        self.assertEqual([item["title"] for item in store.pending()], ["молоко"])
+        self.assertEqual(store.shopping_comparison(int(time.time()))[3], {})
+
+    def test_decision_model_skips_high_confidence_alias_with_matching_amount(self):
+        classifier = self.server.mobile.classifier
+        classifier.key = "test-key"
+        icloud = purchase_index(["картофель", "молоко 2 л"])
+        alice = purchase_index(["картошка", "молоко 1 л"])
+        self.server.store.receive(list(icloud.values()), [], 10)
+        with patch.object(classifier, "openrouter", return_value={"answers": {"match": {
+            "choice": "same", "probabilities": {"same": 0.97},
+        }}}) as decide:
+            aliases = find_aliases(classifier, alice, icloud, set(), set(), {})
+            decide.assert_called_once()
+            self.assertEqual(decide.call_args.args[-1], classifier.selected_model())
+        self.assertEqual(aliases, {("картофель", "картошка")})
+        self.assertEqual(self.server.store.reconcile_shopping(list(alice.values()), 10, aliases), (1, 1))
+        self.assertEqual(self.server.store.claim_alice_write(10), ("молоко 2 л", "молоко 2 л"))
+        self.assertEqual([item["title"] for item in self.server.store.pending()], ["молоко 1 л"])
+        with patch.object(classifier, "openrouter", return_value={"answers": {"match": {
+            "choice": "same", "probabilities": {"same": 0.89},
+        }}}):
+            self.assertFalse(classifier.same_purchase("огурец", "огурец свежий", classifier.selected_model()))
 
     def test_alice_native_list_rejects_unrecognized_and_partial_replies(self):
         self.assertEqual(parse_list("В списке покупок:\n1) хлеб\n2) молоко\n", 180, 100), ["хлеб", "молоко"])

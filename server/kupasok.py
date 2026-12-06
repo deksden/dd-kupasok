@@ -5,7 +5,6 @@ import os
 import re
 import sqlite3
 import time
-import unicodedata
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -14,6 +13,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zoneinfo import ZoneInfo
+from alice_import import purchase_index, purchase_key
 from mobile import Mobile, PREFIX as MOBILE_PREFIX
 
 LIST_COMMANDS = {
@@ -97,10 +97,7 @@ USERINFO_URL = "https://login.yandex.ru/info?format=json"
 TOKEN_FORMAT = re.compile(r"[A-Za-z0-9._~+/-]+={0,2}")
 PULL_LIMIT = 20
 ALICE_IMPORT_PREFIX = "alice-shopping:"
-
-
-def purchase_key(title):
-    return " ".join(unicodedata.normalize("NFC", title).lower().replace("ё", "е").split())
+SHOPPING_MAX_AGE = 90
 
 
 class InvalidRequest(Exception):
@@ -128,6 +125,15 @@ class Store:
                 CREATE TABLE IF NOT EXISTS alice_shopping_snapshot (
                     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
                     titles TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS icloud_shopping_snapshot (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                    titles TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS alice_shopping_outbox (
+                    purchase TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    attempted_at INTEGER
                 );
             """)
 
@@ -165,31 +171,83 @@ class Store:
                 commands.append(command)
             return commands
 
-    def import_alice_shopping(self, titles):
-        current = {}
-        for title in titles:
-            if key := purchase_key(title):
-                current.setdefault(key, title)
+    @staticmethod
+    def shopping_state(db, now):
+        source = db.execute("SELECT items, received_at FROM snapshot WHERE singleton = 1").fetchone()
+        if not source or not 0 <= now - source[1] <= SHOPPING_MAX_AGE:
+            return None
+        icloud = purchase_index(json.loads(source[0]))
+        last_icloud = db.execute("SELECT titles FROM icloud_shopping_snapshot").fetchone()
+        last_alice = db.execute("SELECT titles FROM alice_shopping_snapshot").fetchone() if last_icloud else None
+        outbox = dict(db.execute("SELECT purchase, title FROM alice_shopping_outbox"))
+        return (icloud, set(json.loads(last_icloud[0])) if last_icloud else set(),
+                set(json.loads(last_alice[0])) if last_alice else set(), outbox)
+
+    def shopping_comparison(self, now):
+        with self.db() as db:
+            db.execute("BEGIN")
+            return self.shopping_state(db, now)
+
+    def reconcile_shopping(self, titles, now, aliases=(), expected_icloud=None):
+        alice = purchase_index(titles)
+        equivalent = {}
+        for first, second in aliases:
+            equivalent.setdefault(first, set()).add(second)
+            equivalent.setdefault(second, set()).add(first)
+
+        def contains(key, items):
+            return key in items or any(alias in items for alias in equivalent.get(key, ()))
+
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            last = db.execute("SELECT titles FROM alice_shopping_snapshot WHERE singleton = 1").fetchone()
-            added = 0
-            if last:
-                seen = set(json.loads(last[0]))
-                waiting = {purchase_key(row[0]) for row in db.execute(
-                    "SELECT title FROM additions WHERE applied_at IS NULL"
-                )}
-                for key, title in current.items():
-                    if key in seen or key in waiting:
-                        continue
-                    item_id = str(uuid.uuid4())
-                    db.execute("INSERT INTO additions (request_key, id, title) VALUES (?, ?, ?)",
-                               (ALICE_IMPORT_PREFIX + item_id, item_id, title))
-                    added += 1
+            state = self.shopping_state(db, now)
+            if not state or (expected_icloud is not None and state[0] != expected_icloud):
+                return None
+            icloud, seen_icloud, seen_alice, outbox = state
+            waiting = {purchase_key(row[0]) for row in db.execute(
+                "SELECT title FROM additions WHERE applied_at IS NULL"
+            )}
+            to_icloud = 0
+            to_alice = 0
+            for key, title in alice.items():
+                if key in seen_alice or contains(key, icloud) or contains(key, outbox) or key in waiting:
+                    continue
+                item_id = str(uuid.uuid4())
+                db.execute("INSERT INTO additions (request_key, id, title) VALUES (?, ?, ?)",
+                           (ALICE_IMPORT_PREFIX + item_id, item_id, title))
+                to_icloud += 1
+            for key in outbox:
+                if key not in icloud or contains(key, alice):
+                    db.execute("DELETE FROM alice_shopping_outbox WHERE purchase = ?", (key,))
+            for key, title in icloud.items():
+                if key in seen_icloud or key in outbox or contains(key, alice):
+                    continue
+                db.execute("INSERT INTO alice_shopping_outbox (purchase, title) VALUES (?, ?)", (key, title))
+                to_alice += 1
             db.execute("INSERT INTO alice_shopping_snapshot VALUES (1, ?) "
                        "ON CONFLICT(singleton) DO UPDATE SET titles = excluded.titles",
-                       (json.dumps(list(current)),))
-            return added
+                       (json.dumps(list(alice)),))
+            db.execute("INSERT INTO icloud_shopping_snapshot VALUES (1, ?) "
+                       "ON CONFLICT(singleton) DO UPDATE SET titles = excluded.titles",
+                       (json.dumps(list(icloud)),))
+            return to_icloud, to_alice
+
+    def claim_alice_write(self, now):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            state = self.shopping_state(db, now)
+            if not state:
+                return None
+            for key, title in db.execute("SELECT purchase, title FROM alice_shopping_outbox "
+                                         "WHERE attempted_at IS NULL ORDER BY rowid"):
+                if key in state[0]:
+                    db.execute("UPDATE alice_shopping_outbox SET attempted_at = ? WHERE purchase = ?", (now, key))
+                    return key, title
+            return None
+
+    def retry_alice_write(self, key):
+        with self.db() as db:
+            db.execute("UPDATE alice_shopping_outbox SET attempted_at = NULL WHERE purchase = ?", (key,))
 
     def read(self):
         with self.db() as db:
@@ -203,13 +261,21 @@ class Store:
     def receive(self, items, applied, now):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
+            imported = set()
             for item_id in applied:
-                count = db.execute(
+                row = db.execute(
                     """UPDATE additions SET applied_at = coalesce(applied_at, ?)
-                       WHERE id = ?""", (now, item_id)
-                ).rowcount
-                if count != 1:
+                       WHERE id = ? RETURNING request_key, title""", (now, item_id)
+                ).fetchone()
+                if not row:
                     raise InvalidRequest("Unknown command")
+                if row[0].startswith(ALICE_IMPORT_PREFIX):
+                    imported.add(purchase_key(row[1]))
+            if imported:
+                baseline = db.execute("SELECT titles FROM icloud_shopping_snapshot").fetchone()
+                if baseline:
+                    known = set(json.loads(baseline[0])) | (imported & purchase_index(items).keys())
+                    db.execute("UPDATE icloud_shopping_snapshot SET titles = ?", (json.dumps(sorted(known)),))
             db.execute(
                 """INSERT INTO snapshot VALUES (1, ?, ?)
                    ON CONFLICT(singleton) DO UPDATE SET
@@ -457,5 +523,5 @@ if __name__ == "__main__":
         if (alice_credential := credentials / "alice-shopping").is_file():
             from alice_import import start
 
-            start(alice_credential, server.store, MAX_ITEM, MAX_SNAPSHOT_ITEMS)
+            start(alice_credential, server.store, server.mobile.classifier, MAX_ITEM, MAX_SNAPSHOT_ITEMS)
         server.serve_forever()
