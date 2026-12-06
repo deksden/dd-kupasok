@@ -11,6 +11,18 @@
 - (NSArray *)fetchListSectionsWithListObjectID:(id)objectID error:(NSError **)error;
 - (id)list;
 - (id)parentReminder;
+- (id)subtaskContext;
+- (BOOL)hasSubtasksWithError:(NSError **)error;
+- (id)flaggedContext;
+- (NSInteger)flagged;
+- (id)attachmentContext;
+- (NSArray *)attachments;
+- (id)assignmentContext;
+- (NSArray *)assignments;
+- (id)hashtagContext;
+- (NSArray *)hashtags;
+- (id)urgentAlarmContext;
+- (BOOL)isUrgentStateEnabledForCurrentUser;
 - (id)title;
 - (NSString *)displayName;
 - (id)initWithStore:(id)store;
@@ -33,15 +45,19 @@ static id objectID(NSString *identifier, NSString *entity) {
     return [NSClassFromString(@"REMObjectID") objectIDWithURL:url];
 }
 
-static NSDictionary *placeReminders(NSString *listID, NSArray<NSString *> *sectionNames,
-                                    NSDictionary<NSString *, NSArray<NSString *> *> *placements,
-                                    NSDictionary<NSString *, NSString *> *previousSections) {
+static BOOL loadReminderKit(void) {
     static void *framework;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         framework = dlopen("/System/Library/PrivateFrameworks/ReminderKit.framework/ReminderKit", RTLD_NOW | RTLD_LOCAL);
     });
-    if (!framework) return nil;
+    return framework != NULL;
+}
+
+static NSDictionary *placeReminders(NSString *listID, NSArray<NSString *> *sectionNames,
+                                    NSDictionary<NSString *, NSArray<NSString *> *> *placements,
+                                    NSDictionary<NSString *, NSString *> *previousSections) {
+    if (!loadReminderKit()) return nil;
     id requestedList = objectID(listID, @"REMCDList");
     if (!requestedList) return nil;
     id store = [NSClassFromString(@"REMStore") new];
@@ -130,5 +146,35 @@ NSDictionary<NSString *, NSString *> *KupasokPlaceReminders(
         return placeReminders(listID, sectionNames, placements, previousSections);
     } @catch (NSException *exception) {
         return nil;
+    }
+}
+
+NSSet<NSString *> *KupasokPlainReminderIDs(NSString *listID, NSArray<NSString *> *identifiers) {
+    @try {
+        if (!loadReminderKit()) return [NSSet set];
+        id requestedList = objectID(listID, @"REMCDList");
+        if (!requestedList) return [NSSet set];
+        id store = [NSClassFromString(@"REMStore") new];
+        NSMutableSet *plain = [NSMutableSet set];
+        for (NSString *identifier in identifiers) {
+            id reminderID = objectID(identifier, @"REMCDReminder");
+            if (!reminderID) continue;
+            id reminder = [store fetchReminderWithObjectID:reminderID error:nil];
+            if (!reminder || ![[[reminder list] remObjectID] isEqual:requestedList] || [reminder parentReminder]) {
+                continue;
+            }
+            id subtasks = [reminder subtaskContext];
+            id flagged = [reminder flaggedContext];
+            NSError *error = nil;
+            if (!subtasks || !flagged || [subtasks hasSubtasksWithError:&error] || error || [flagged flagged] != 0 ||
+                [[reminder attachmentContext] attachments].count || [[reminder assignmentContext] assignments].count ||
+                [[reminder hashtagContext] hashtags].count || [[reminder urgentAlarmContext] isUrgentStateEnabledForCurrentUser]) {
+                continue;
+            }
+            [plain addObject:identifier];
+        }
+        return plain;
+    } @catch (NSException *exception) {
+        return [NSSet set];
     }
 }

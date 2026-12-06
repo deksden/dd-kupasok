@@ -13,11 +13,11 @@ struct KupasokAPI: Sendable {
     let server: URL
     private let session: URLSession
 
-    init(server: URL) {
+    init(server: URL, timeout: TimeInterval = 6) {
         self.server = server
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 6
-        configuration.timeoutIntervalForResource = 8
+        configuration.timeoutIntervalForRequest = timeout
+        configuration.timeoutIntervalForResource = timeout + 2
         session = URLSession(configuration: configuration, delegate: RedirectGuard(), delegateQueue: nil)
     }
 

@@ -3,17 +3,19 @@ import json
 import logging
 import re
 import time
+from collections import Counter
 from difflib import SequenceMatcher
 from threading import Thread
 from urllib.error import URLError
 
 from classification import decorated
-from shopping_rules import BUILTIN_RULES, DIGITS, alice_title
+from shopping_rules import BUILTIN_RULES, DIGITS, alice_title, literal_purchase_key
 
 
 LOG = logging.getLogger(__name__)
 QUERIES = ("Покажи список покупок", "Что в моём списке покупок")
 ENTRY = re.compile(r"^\s*([1-9][0-9]*)\)\s+(.+?)\s*$")
+ALICE_SINGLE_ITEM = re.compile(r"[\w .%()×+\-–—]+")
 EMPTY = re.compile(
     r"(?:\bсписок покупок (?:пока )?пуст\b|\bв (?:вашем |твоём |моём )?списке покупок "
     r"(?:пока )?(?:пусто|ничего нет|нет ни одного (?:товара|пункта)|0 товаров)\b)",
@@ -85,9 +87,51 @@ async def fetch_list(dialog, max_item, max_items):
     raise UnrecognizedList()
 
 
+async def clean_alice_duplicates(dialog, store, classifier, titles, max_item, max_items):
+    async def verify_keeper(keeper, current):
+        key = literal_purchase_key(keeper)
+        if not any(literal_purchase_key(title) == key for title in current):
+            try:
+                await dialog._send(f"Добавь в список покупок {keeper}", timeout=16)
+            except Exception as error:
+                LOG.warning("Alice duplicate recovery write not acknowledged (%s)", type(error).__name__)
+            current = await fetch_list(dialog, max_item, max_items)
+            if not any(literal_purchase_key(title) == key for title in current):
+                raise UnrecognizedList()
+        store.finish_alice_deduplication()
+        return current
+
+    if keeper := store.alice_duplicate_keeper():
+        return await verify_keeper(keeper, titles)
+    rules = store.shopping_rules()
+    pairs = await asyncio.to_thread(classifier.duplicate_plan, titles, rules)
+    for keep, remove in pairs:
+        keeper, duplicate = titles[keep], titles[remove]
+        if not all(ALICE_SINGLE_ITEM.fullmatch(title) and not re.search(r"\bи\b", title, re.IGNORECASE)
+                   for title in (keeper, duplicate)):
+            continue
+        latest = await fetch_list(dialog, max_item, max_items)
+        if Counter(latest) != Counter(titles) or store.shopping_rules().revision != rules.revision:
+            return latest
+        # Name-based deletion can remove every identical row. Keep enough state to restore one on restart.
+        store.begin_alice_deduplication(keeper)
+        try:
+            await dialog._send(f"Удали из списка покупок {duplicate}", timeout=16)
+        except Exception as error:
+            LOG.warning("Alice duplicate removal not acknowledged (%s)", type(error).__name__)
+        after = await fetch_list(dialog, max_item, max_items)
+        confirmed = await verify_keeper(keeper, after)
+        if Counter(confirmed) != Counter(latest):
+            LOG.info("Alice shopping duplicates reconciled")
+        return confirmed
+    return titles
+
+
 async def sync_once(dialog, store, classifier, max_item, max_items, not_sent=()):
-    async def reconcile():
+    async def reconcile(clean=False):
         titles = await fetch_list(dialog, max_item, max_items)
+        if clean:
+            titles = await clean_alice_duplicates(dialog, store, classifier, titles, max_item, max_items)
         state = store.shopping_comparison(int(time.time()))
         if not state:
             return len(titles), None
@@ -97,7 +141,7 @@ async def sync_once(dialog, store, classifier, max_item, max_items, not_sent=())
         return len(titles), store.reconcile_shopping(titles, int(time.time()), aliases,
                                                     expected_icloud=icloud, expected_rules=rules.revision)
 
-    count, queued = await reconcile()
+    count, queued = await reconcile(clean=True)
     incoming, outgoing = queued or (0, 0)
     for _ in range(5):
         if queued is None or not (job := store.claim_alice_write(int(time.time()))):

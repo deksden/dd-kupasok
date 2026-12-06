@@ -44,6 +44,20 @@ private struct Acknowledgment: Decodable {
     let ok: Bool
 }
 
+private struct DuplicateScan: Encodable {
+    let titles: [String]
+    let protected: [Bool]
+}
+
+private struct DuplicatePlan: Decodable {
+    struct Match: Decodable {
+        let keep: Int
+        let remove: Int
+    }
+
+    let duplicates: [Match]
+}
+
 private struct Receipt: Codable {
     let localID: String
     let externalID: String?
@@ -70,6 +84,7 @@ final class Bridge {
     private let store = EKEventStore()
     private let config: Configuration
     private let api: KupasokAPI
+    private let duplicateAPI: KupasokAPI
     private let sections: SectionSync
     private let receiptsURL: URL
     private(set) var sectionsProblem: String?
@@ -85,6 +100,7 @@ final class Bridge {
         receiptsURL = configURL.deletingLastPathComponent().appending(path: "receipts.json")
         let transport = KupasokAPI(server: config.server)
         api = transport
+        duplicateAPI = KupasokAPI(server: config.server, timeout: 12)
         sections = SectionSync(api: MobileAPI(transport: transport), token: config.token,
                                receiptsURL: configURL.deletingLastPathComponent().appending(path: "sections.json"))
     }
@@ -157,14 +173,80 @@ final class Bridge {
                       fixedListID: config.listID, bridgeToken: config.token)
     }
 
-    private func openItems(_ reminders: [EKReminder]) -> [String] {
+    private func orderedOpenReminders(_ reminders: [EKReminder]) -> [EKReminder] {
         reminders.filter { !$0.isCompleted }
             .sorted { ($0.creationDate ?? .distantPast, $0.calendarItemIdentifier) <
                       ($1.creationDate ?? .distantPast, $1.calendarItemIdentifier) }
-            .compactMap { reminder in
-                guard let title = reminder.title, !title.isEmpty else { return nil }
-                return title
+    }
+
+    private func hasReminderDetails(_ reminder: EKReminder) -> Bool {
+        reminder.notes?.isEmpty == false || reminder.url != nil || reminder.location?.isEmpty == false ||
+            reminder.hasAlarms || reminder.hasRecurrenceRules || reminder.priority != 0 ||
+            reminder.startDateComponents != nil || reminder.dueDateComponents != nil
+    }
+
+    private func deduplicate(_ reminders: [EKReminder], in list: EKCalendar,
+                             receipts: inout [UUID: Receipt]) async throws -> [EKReminder] {
+        let eligible = orderedOpenReminders(reminders).filter {
+            guard let title = $0.title else { return false }
+            return !title.isEmpty && title.unicodeScalars.count <= 180
+        }
+        guard eligible.count > 1 else { return reminders }
+        let ids = eligible.map(\.calendarItemIdentifier)
+        let modifications = eligible.map(\.lastModifiedDate)
+        let plain = KupasokPlainReminderIDs(list.calendarIdentifier, ids)
+        guard !plain.isEmpty else { return reminders }
+        let scan = DuplicateScan(titles: eligible.map { $0.title ?? "" }, protected: eligible.map {
+            hasReminderDetails($0) || !plain.contains($0.calendarItemIdentifier)
+        })
+        let plan: DuplicatePlan
+        do {
+            plan = try await duplicateAPI.post("kupasok/sync/deduplicate", token: config.token,
+                                               body: JSONEncoder().encode(scan))
+        } catch {
+            return reminders
+        }
+        let removalIndices = Set(plan.duplicates.map(\.remove))
+        guard !plan.duplicates.isEmpty else { return reminders }
+        guard removalIndices.count == plan.duplicates.count,
+              removalIndices.isDisjoint(with: plan.duplicates.map(\.keep)),
+              plan.duplicates.allSatisfy({ eligible.indices.contains($0.keep) && eligible.indices.contains($0.remove)
+                  && !scan.protected[$0.remove] }) else { throw BridgeError.invalidCommand }
+
+        store.reset()
+        let currentList = try target()
+        let latest = try await self.reminders(in: currentList)
+        let byID = Dictionary(latest.map { ($0.calendarItemIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
+        let stillPlain = KupasokPlainReminderIDs(currentList.calendarIdentifier, plan.duplicates.map {
+            ids[$0.remove]
+        })
+        var replacements: [(EKReminder, EKReminder)] = []
+        for pair in plan.duplicates {
+            guard let keeper = byID[ids[pair.keep]], !keeper.isCompleted,
+                  keeper.title == scan.titles[pair.keep],
+                  let duplicate = byID[ids[pair.remove]], !duplicate.isCompleted,
+                  duplicate.title == scan.titles[pair.remove],
+                  duplicate.lastModifiedDate == modifications[pair.remove],
+                  !hasReminderDetails(duplicate), stillPlain.contains(duplicate.calendarItemIdentifier) else { continue }
+            replacements.append((keeper, duplicate))
+        }
+        guard !replacements.isEmpty else { return latest }
+        for key in Array(receipts.keys) {
+            guard let receipt = receipts[key], let replacement = replacements.first(where: { receipt.matches($0.1) }) else {
+                continue
             }
+            receipts[key] = Receipt(replacement.0)
+        }
+        try saveReceipts(receipts)
+        for (_, duplicate) in replacements {
+            try store.remove(duplicate, commit: false)
+        }
+        try store.commit()
+        let updated = try await self.reminders(in: currentList)
+        guard replacements.allSatisfy({ pair in
+            updated.contains { $0.calendarItemIdentifier == pair.0.calendarItemIdentifier && !$0.isCompleted }
+        }) else { throw BridgeError.readFailed }
+        return updated
     }
 
     private func readReceipts() throws -> [UUID: Receipt] {
@@ -211,7 +293,6 @@ final class Bridge {
         store.reset()
         let list = try target()
         let previous = try await reminders(in: list)
-        let previousItems = openItems(previous)
         var receipts = try readReceipts()
         try migrateLegacyNotes(in: previous, receipts: &receipts)
         var applied: [String] = []
@@ -251,12 +332,15 @@ final class Bridge {
             if staged { try store.commit() }
         }
 
-        let current = pull.commands.isEmpty ? previous : try await reminders(in: list)
+        let pendingCleanup = pull.commands.isEmpty ? previous : try await reminders(in: list)
+        let current = try await deduplicate(pendingCleanup, in: list, receipts: &receipts)
         for key in applied {
             guard let id = UUID(uuidString: key), let receipt = receipts[id],
                   current.contains(where: receipt.matches) else { throw BridgeError.readFailed }
         }
-        let items = pull.commands.isEmpty ? previousItems : openItems(current)
+        let items = orderedOpenReminders(current).compactMap { reminder in
+            reminder.title.flatMap { $0.isEmpty ? nil : $0 }
+        }
         let titles = items.map { String(String.UnicodeScalarView($0.unicodeScalars.prefix(180))) }
         let body = try JSONEncoder().encode(Snapshot(items: titles, applied: applied))
         let ack: Acknowledgment = try await post("push", body: body)

@@ -140,6 +140,10 @@ class Store:
                     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
                     rules TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS alice_duplicate_recovery (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                    keeper TEXT NOT NULL
+                );
             """)
 
     @contextmanager
@@ -182,6 +186,19 @@ class Store:
                 return self.shopping_rules(connection)
         row = db.execute("SELECT rules FROM shopping_rules WHERE singleton = 1").fetchone()
         return ShoppingRules(json.loads(row[0])) if row else BUILTIN_RULES
+
+    def alice_duplicate_keeper(self):
+        with self.db() as db:
+            row = db.execute("SELECT keeper FROM alice_duplicate_recovery").fetchone()
+        return row[0] if row else None
+
+    def begin_alice_deduplication(self, keeper):
+        with self.db() as db:
+            db.execute("INSERT INTO alice_duplicate_recovery VALUES (1, ?)", (keeper,))
+
+    def finish_alice_deduplication(self):
+        with self.db() as db:
+            db.execute("DELETE FROM alice_duplicate_recovery WHERE singleton = 1")
 
     def update_shopping_rules(self, payload):
         if not payload:
@@ -475,12 +492,22 @@ class Handler(BaseHTTPRequestHandler):
             return self.server.mobile.route(
                 self.path.removeprefix(MOBILE_PREFIX), token, self.server.bridge_token, self.read_json
             )
-        if self.path in {"/kupasok/sync/pull", "/kupasok/sync/push"}:
+        if self.path in {"/kupasok/sync/pull", "/kupasok/sync/push", "/kupasok/sync/deduplicate"}:
             if not token or not hmac.compare_digest(token, self.server.bridge_token):
                 return 401, {"error": "unauthorized"}
             if self.path.endswith("/pull"):
                 return 200, {"commands": self.server.store.pending()}
             payload = self.read_json()
+            if self.path.endswith("/deduplicate"):
+                titles, protected = payload.get("titles"), payload.get("protected")
+                if (not isinstance(titles, list) or len(titles) > MAX_SNAPSHOT_ITEMS
+                        or not all(isinstance(title, str) and 0 < len(title) <= MAX_ITEM for title in titles)
+                        or not isinstance(protected, list) or len(protected) != len(titles)
+                        or not all(type(flag) is bool for flag in protected)):
+                    raise InvalidRequest("Invalid duplicate scan")
+                rules = self.server.store.shopping_rules()
+                pairs = self.server.mobile.classifier.duplicate_plan(titles, rules, protected)
+                return 200, {"duplicates": [{"keep": keep, "remove": remove} for keep, remove in pairs]}
             items, applied = payload.get("items"), payload.get("applied")
             if (not isinstance(items, list) or len(items) > MAX_SNAPSHOT_ITEMS
                     or not all(isinstance(item, str) and 0 < len(item) <= MAX_ITEM for item in items)

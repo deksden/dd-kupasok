@@ -8,4 +8,7 @@ NSDictionary<NSString *, NSString *> * _Nullable KupasokPlaceReminders(
     NSDictionary<NSString *, NSArray<NSString *> *> *placements,
     NSDictionary<NSString *, NSString *> *previousSections);
 
+// Only returns IDs of records known to have no native metadata that EventKit omits.
+NSSet<NSString *> *KupasokPlainReminderIDs(NSString *listID, NSArray<NSString *> *identifiers);
+
 NS_ASSUME_NONNULL_END

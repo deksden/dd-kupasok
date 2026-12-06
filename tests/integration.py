@@ -7,11 +7,11 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, call, patch
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from alice_import import UnrecognizedList, find_aliases, parse_list, sync_once
+from alice_import import UnrecognizedList, clean_alice_duplicates, find_aliases, parse_list, sync_once
 from kupasok import FRESH_FOR, make_server
 from classification import decorated
 from mobile import ATTEMPT_WINDOW, CODE_ALPHABET, MAX_FAILED_ATTEMPTS
@@ -132,6 +132,72 @@ class ShoppingFlow(unittest.TestCase):
         for reply in ("Окей, поехали.", "Пусто?", "2) хлеб", "1) молоко\n3) молоко", "1) " + "х" * 181):
             with self.subTest(reply=reply), self.assertRaises(UnrecognizedList):
                 parse_list(reply, 180, 100)
+
+    def test_deduplication_preserves_protected_icloud_items(self):
+        payload = {"titles": ["Тёма", "Йогурт Тёма", "Молоко 1 л", "Молоко 2 л"],
+                   "protected": [True, False, False, False]}
+        endpoint = "sync/deduplicate"
+        self.assertEqual(self.post(endpoint, payload, OWNER)[0], 401)
+        self.assertEqual(self.post(endpoint, payload, BRIDGE), (200, {"duplicates": [{"keep": 0, "remove": 1}]}))
+        self.assertEqual(self.post(endpoint, dict(payload, protected=[1, 0, 0, 0]), BRIDGE)[0], 400)
+        payload["protected"][1] = True
+        self.assertEqual(self.post(endpoint, payload, BRIDGE), (200, {"duplicates": []}))
+
+    def test_duplicate_model_checks_whole_list_first_and_validates_the_pair(self):
+        classifier = self.server.mobile.classifier
+        classifier.key = "test-key"
+        titles = ["Картошка", "Картофель", "Молоко 1 л", "Молоко 2 л"]
+        no = {"answers": {"duplicates": {"choice": "no"}}}
+        yes = {"answers": {"duplicates": {"choice": "yes"}}}
+        def result(name, probability):
+            return {"answers": {name: {"choice": "same", "probabilities": {"same": probability}}}}
+
+        with patch.object(classifier, "openrouter", return_value=no) as router:
+            self.assertEqual(classifier.duplicate_plan(titles, BUILTIN_RULES), [])
+            self.assertEqual(classifier.duplicate_plan(titles, BUILTIN_RULES), [])
+            router.assert_called_once()
+            self.assertEqual(router.call_args.args[1]["state"]["покупки"], titles)
+        for response, expected in ((result("pair_3_4", 0.999), []),
+                                   (result("pair_1_2", 0.97), []),
+                                   (result("pair_1_2", 0.99), [(1, 0)])):
+            classifier.has_duplicates.cache_clear()
+            classifier.locate_duplicate.cache_clear()
+            with patch.object(classifier, "openrouter", side_effect=[yes, response]) as router:
+                self.assertEqual(classifier.duplicate_plan(titles, BUILTIN_RULES), expected)
+                self.assertEqual(router.call_count, 2)
+                questions = router.call_args.args[1]["questions"]
+                self.assertIn(BUILTIN_RULES.values["instructions"], questions["pair_1_2"]["instructions"])
+                self.assertNotIn("pair_3_4", questions)
+
+    def test_alice_duplicate_removal_restores_one_item_if_yandex_removes_both(self):
+        store = self.server.store
+        classifier = self.server.mobile.classifier
+        dialog = AsyncMock()
+        titles = ["хлеб", "хлеб", "сыр"]
+        with patch("alice_import.fetch_list", side_effect=[titles, ["сыр"], ["сыр", "хлеб"]]):
+            remaining = asyncio.run(clean_alice_duplicates(dialog, store, classifier, titles, 180, 100))
+        self.assertEqual(remaining, ["сыр", "хлеб"])
+        self.assertEqual(dialog._send.await_args_list, [call("Удали из списка покупок хлеб", timeout=16),
+                                                       call("Добавь в список покупок хлеб", timeout=16)])
+        self.assertIsNone(store.alice_duplicate_keeper())
+
+    def test_alice_duplicate_cleanup_after_interruption_and_concurrent_edit(self):
+        store = self.server.store
+        classifier = self.server.mobile.classifier
+        dialog = AsyncMock()
+        titles = ["Тёма", "йогурт тема"]
+        with patch("alice_import.fetch_list", return_value=["Тёма", "сыр"]):
+            remaining = asyncio.run(clean_alice_duplicates(dialog, store, classifier, titles, 180, 100))
+        self.assertEqual(remaining, ["Тёма", "сыр"])
+        dialog._send.assert_not_awaited()
+        store.begin_alice_deduplication("йогурт тема")
+        self.stop()
+        self.start()
+        store = self.server.store
+        with patch("alice_import.fetch_list", return_value=["сыр", "йогурт тема"]):
+            remaining = asyncio.run(clean_alice_duplicates(dialog, store, classifier, ["сыр"], 180, 100))
+        self.assertEqual(remaining, ["сыр", "йогурт тема"])
+        dialog._send.assert_awaited_once_with("Добавь в список покупок йогурт тема", timeout=16)
 
     def test_shopping_rules_apply_to_classification_and_pairing_without_model(self):
         base = "mobile/v1/"
