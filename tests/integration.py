@@ -273,6 +273,10 @@ class ShoppingFlow(unittest.TestCase):
 
     def test_voice_phrase_inside_skill(self):
         purchases = (
+            ("добавь в список молоко", "молоко"),
+            ("Добавь в список, Сыр Гауда", "Сыр Гауда"),
+            ("добавь в список покупок: кефир, 2 бутылки", "кефир, 2 бутылки"),
+            ("добавь в мой список — яблоки", "яблоки"),
             ("добавь в Купасок молоко", "молоко"),
             ("запиши в список покупок хлеб", "хлеб"),
             ("внеси Сыр Гауда в список покупок", "Сыр Гауда"),
@@ -280,11 +284,11 @@ class ShoppingFlow(unittest.TestCase):
         for message, (phrase, title) in enumerate(purchases, start=1):
             with self.subTest(phrase=phrase):
                 self.assertIn(f"Записала: {title}.", self.alice(phrase, message)["response"]["text"])
-        for phrase in ("добавь", "добавь в список", "добавь в список покупок"):
+        for phrase in ("добавь", "добавь в список", "добавь в список покупок", "добавь в список:"):
             with self.subTest(phrase=phrase):
                 self.assertIn("Назовите товар", self.alice(phrase, 10)["response"]["text"])
         commands = self.post("sync/pull", {}, BRIDGE)[1]["commands"]
-        self.assertEqual([command["title"] for command in commands], ["молоко", "хлеб", "Сыр Гауда"])
+        self.assertEqual([command["title"] for command in commands], [title for _, title in purchases])
 
     def test_list_and_status_aliases(self):
         self.server.store.receive(["хлеб"], [], int(time.time()))
