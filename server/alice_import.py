@@ -167,6 +167,7 @@ async def clear_bought_from_alice(dialog, store, titles, max_item, max_items):
 async def sync_once(dialog, store, classifier, max_item, max_items, not_sent=()):
     async def reconcile(clean=False):
         titles = await fetch_list(dialog, max_item, max_items)
+        store.record_alice_poll(int(time.time()))
         if clean:
             titles = await clean_alice_duplicates(dialog, store, classifier, titles, max_item, max_items)
             titles = await clear_bought_from_alice(dialog, store, titles, max_item, max_items)
@@ -231,6 +232,7 @@ async def poll(credential, store, classifier, max_item, max_items):
             except Exception as error:
                 healthy = False
                 failures += 1
+                store.record_alice_poll(int(time.time()), failed=True)
                 if failures == 1 or failures % 10 == 0:
                     LOG.warning("Alice shopping import failed (%s)", type(error).__name__)
             await asyncio.sleep(5 if draining else 60 if failures < 3 else 300)
@@ -242,5 +244,6 @@ def start(credential, store, classifier, max_item, max_items):
             asyncio.run(poll(credential, store, classifier, max_item, max_items))
         except Exception as error:
             LOG.error("Alice shopping import could not start (%s)", type(error).__name__)
+            store.record_alice_poll(int(time.time()), failed=True)
 
     Thread(target=run, name="alice-shopping-import", daemon=True).start()

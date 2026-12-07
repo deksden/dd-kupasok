@@ -9,6 +9,7 @@ final class SyncModel: ObservableObject {
     @Published private(set) var problem: String?
     @Published private(set) var sectionsProblem: String?
     @Published private(set) var isSyncing = false
+    @Published private(set) var listSyncStatus: ListSyncStatus?
 
     private let configURL: URL
     private var bridge: Bridge?
@@ -38,6 +39,7 @@ final class SyncModel: ObservableObject {
                 self.bridge = bridge
                 if requestAccess { try await bridge.authorize() }
                 let count = try await bridge.synchronize(clearSelected: clearSelected)
+                listSyncStatus = bridge.syncStatus
                 if let issue = bridge.sectionsProblem, sectionsProblem != issue { report(issue) }
                 sectionsProblem = bridge.sectionsProblem
                 if lastSync == nil || count > 0 || problem != nil {
@@ -46,6 +48,7 @@ final class SyncModel: ObservableObject {
                 lastSync = Date()
                 problem = nil
             } catch {
+                if let status = bridge?.syncStatus { listSyncStatus = status }
                 let message = syncErrorMessage(error)
                 if problem != message { report(message) }
                 problem = message
@@ -56,6 +59,58 @@ final class SyncModel: ObservableObject {
     var syncSummary: String {
         if let lastSync { return "Последняя синхронизация \(syncDate(lastSync))" }
         return "Синхронизации ещё не было"
+    }
+
+    struct Indicator {
+        let text: String
+        let symbol: String
+        let color: Color
+        var help: String? = nil
+
+        static func waiting(_ text: String, help: String? = nil) -> Self {
+            Self(text: text, symbol: "clock", color: .secondary, help: help)
+        }
+
+        static func warning(_ text: String, help: String? = nil) -> Self {
+            Self(text: text, symbol: "exclamationmark.circle.fill", color: .orange, help: help)
+        }
+
+        static func ready(_ text: String, help: String? = nil) -> Self {
+            Self(text: text, symbol: "checkmark.circle.fill", color: .green, help: help)
+        }
+    }
+
+    var icloudIndicator: Indicator {
+        let uploaded = listSyncStatus?.icloudAt.map(Date.init(timeIntervalSince1970:)) ?? lastSync
+        let details = uploaded.map { "Сервер получил снимок «Купить» \(syncDate($0))" }
+        if let problem { return .warning("Ошибка обмена", help: details ?? problem) }
+        if let count = listSyncStatus?.waitingForICloud, count > 0 {
+            return .waiting("В очереди \(count)", help: details)
+        }
+        guard let uploaded else { return .waiting(isSyncing ? "Отправка…" : "Ждёт отправки") }
+        if Date().timeIntervalSince(uploaded) > 90 {
+            return .warning("Снимок устарел", help: details)
+        }
+        return .ready("Отправлено \(syncDate(uploaded))", help: details)
+    }
+
+    var aliceIndicator: Indicator {
+        guard let status = listSyncStatus else { return .waiting("Ждёт данных сервера") }
+        guard status.aliceEnabled else { return .waiting("Подключение не настроено") }
+        let read = status.aliceReadAt.map(Date.init(timeIntervalSince1970:))
+        let compared = status.aliceComparedAt.map(Date.init(timeIntervalSince1970:))
+        let details = read.map { "Сервер прочитал список Алисы \(syncDate($0))" }
+        if status.aliceFailedAt != nil { return .warning("Ошибка обмена", help: details) }
+        guard let read else { return .waiting("Ждёт первого опроса") }
+        if Date().timeIntervalSince(read) > 180 { return .warning("Давно не обновлялась", help: details) }
+        if status.waitingForAlice > 0 { return .waiting("В очереди \(status.waitingForAlice)", help: details) }
+        if status.needsAliceComparison || status.waitingForICloud > 0 || compared == nil {
+            return .waiting("Ждёт сверки", help: details)
+        }
+        guard let compared, Date().timeIntervalSince(compared) <= 180 else {
+            return .warning("Сверка устарела", help: details)
+        }
+        return .ready("Сверено \(syncDate(compared))", help: details)
     }
 
     func issuePairingCode() async throws -> KupasokAPI.PairingCode {

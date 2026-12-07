@@ -128,6 +128,12 @@ class Store:
                     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
                     titles TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS alice_sync_status (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                    read_at INTEGER,
+                    compared_at INTEGER,
+                    failed_at INTEGER
+                );
                 CREATE TABLE IF NOT EXISTS icloud_shopping_snapshot (
                     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
                     titles TEXT NOT NULL
@@ -250,6 +256,35 @@ class Store:
             db.execute("BEGIN")
             return self.shopping_state(db, now)
 
+    def record_alice_poll(self, now, *, failed=False):
+        try:
+            with self.db() as db:
+                if failed:
+                    db.execute("INSERT INTO alice_sync_status (singleton, failed_at) VALUES (1, ?) "
+                               "ON CONFLICT(singleton) DO UPDATE SET failed_at = excluded.failed_at", (now,))
+                else:
+                    db.execute("INSERT INTO alice_sync_status (singleton, read_at) VALUES (1, ?) "
+                               "ON CONFLICT(singleton) DO UPDATE SET read_at = excluded.read_at, failed_at = NULL", (now,))
+        except sqlite3.Error:
+            logging.warning("Could not save Alice poll status")
+
+    def sync_status(self, alice_enabled):
+        with self.db() as db:
+            db.execute("BEGIN")
+            snapshot = db.execute("SELECT received_at, items FROM snapshot WHERE singleton = 1").fetchone()
+            baseline = db.execute("SELECT titles FROM icloud_shopping_snapshot WHERE singleton = 1").fetchone()
+            read_at, compared_at, failed_at = db.execute(
+                "SELECT read_at, compared_at, failed_at FROM alice_sync_status WHERE singleton = 1"
+            ).fetchone() or (None, None, None)
+            to_icloud = db.execute("SELECT count(*) FROM additions WHERE applied_at IS NULL").fetchone()[0]
+            to_alice = db.execute("SELECT (SELECT count(*) FROM alice_shopping_outbox) + "
+                                  "(SELECT count(*) FROM purchase_history WHERE alice_pending = 1)").fetchone()[0]
+        return {"icloudAt": snapshot[0] if snapshot else None, "aliceEnabled": alice_enabled,
+                "aliceReadAt": read_at, "aliceComparedAt": compared_at, "aliceFailedAt": failed_at,
+                "waitingForICloud": to_icloud, "waitingForAlice": to_alice,
+                "needsAliceComparison": (not snapshot or not baseline or
+                                         set(json.loads(snapshot[1])) != set(json.loads(baseline[0])))}
+
     def reconcile_shopping(self, titles, now, aliases=(), expected_icloud=None, expected_rules=None):
         equivalent = {}
         for first, second in aliases:
@@ -294,6 +329,8 @@ class Store:
             db.execute("INSERT INTO icloud_shopping_snapshot VALUES (1, ?) "
                        "ON CONFLICT(singleton) DO UPDATE SET titles = excluded.titles",
                        (json.dumps(raw_icloud),))
+            db.execute("INSERT INTO alice_sync_status (singleton, compared_at) VALUES (1, ?) "
+                       "ON CONFLICT(singleton) DO UPDATE SET compared_at = excluded.compared_at", (now,))
             return to_icloud, to_alice
 
     def claim_alice_write(self, now):
@@ -607,9 +644,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise InvalidRequest("Invalid snapshot")
             purchases = purchase_snapshot(payload["purchases"]) if "purchases" in payload else None
             clear_before = self.server.store.receive(items, applied, int(time.time()), purchases)
+            response = {"ok": True}
             if purchases is not None:
-                return 200, {"ok": True, "purchasesSaved": True, "clearBefore": clear_before}
-            return 200, {"ok": True}
+                response.update(purchasesSaved=True, clearBefore=clear_before)
+            if payload.get("includeSyncStatus") is True:
+                response["syncStatus"] = self.server.store.sync_status(self.server.alice_enabled)
+            return 200, response
 
         if self.path == "/kupasok/alice":
             payload = self.read_json()
@@ -641,6 +681,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class KupasokServer(ThreadingHTTPServer):
+    alice_enabled = False
+
     def server_close(self):
         super().server_close()
         if hasattr(self, "mobile"):
@@ -676,7 +718,9 @@ if __name__ == "__main__":
         openrouter_key=os.environ.get("OPENROUTER_API_KEY", ""),
         mobile_model=os.environ.get("KUPASOK_MOBILE_MODEL", "perplexity/pplx-decider-v1.3:free"),
     ) as server:
-        if (alice_credential := credentials / "alice-shopping").is_file():
+        alice_credential = credentials / "alice-shopping"
+        server.alice_enabled = alice_credential.is_file()
+        if server.alice_enabled:
             from alice_import import start
 
             start(alice_credential, server.store, server.mobile.classifier, MAX_ITEM, MAX_SNAPSHOT_ITEMS)

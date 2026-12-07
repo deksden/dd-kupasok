@@ -40,6 +40,7 @@ private struct Snapshot: Encodable {
     let items: [String]
     let applied: [String]
     let purchases: PurchaseSnapshot
+    let includeSyncStatus = true
 }
 
 private struct PurchaseSnapshot: Encodable {
@@ -58,6 +59,18 @@ private struct Acknowledgment: Decodable {
     let ok: Bool
     let purchasesSaved: Bool?
     let clearBefore: Int64?
+    let syncStatus: ListSyncStatus?
+}
+
+struct ListSyncStatus: Decodable {
+    let icloudAt: TimeInterval?
+    let aliceEnabled: Bool
+    let aliceReadAt: TimeInterval?
+    let aliceComparedAt: TimeInterval?
+    let aliceFailedAt: TimeInterval?
+    let waitingForICloud: Int
+    let waitingForAlice: Int
+    let needsAliceComparison: Bool
 }
 
 struct PurchaseSettings: Codable {
@@ -112,6 +125,7 @@ final class Bridge {
     private let sections: SectionSync
     private let receiptsURL: URL
     private(set) var sectionsProblem: String?
+    private(set) var syncStatus: ListSyncStatus?
 
     init(configURL: URL) throws {
         let config = try Configuration.load(from: configURL)
@@ -434,6 +448,7 @@ final class Bridge {
             let body = try JSONEncoder().encode(Snapshot(items: titles, applied: applied, purchases: snapshot))
             let ack: Acknowledgment = try await post("push", body: body)
             guard ack.ok else { throw BridgeError.serverRejected }
+            syncStatus = ack.syncStatus
             savedPurchases = savedPurchases && ack.purchasesSaved == true
             clearBefore = ack.clearBefore
         }

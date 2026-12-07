@@ -68,6 +68,33 @@ class ShoppingFlow(unittest.TestCase):
             "meta": {"interfaces": {"account_linking": {}}},
         }, token)[1]
 
+    def test_sync_status_reports_upload_read_reconciliation_and_queues_separately(self):
+        self.server.alice_enabled = True
+        store = self.server.store
+        body = {"items": ["Хлеб"], "applied": [], "includeSyncStatus": True}
+        path = "sync/push"
+        self.assertEqual(self.post(path, body, OWNER)[0], 401)
+        with patch("kupasok.time.time", return_value=100):
+            first = self.post(path, body, BRIDGE)[1]["syncStatus"]
+            self.assertEqual(first, {"icloudAt": 100, "aliceEnabled": True, "aliceReadAt": None,
+                                     "aliceComparedAt": None, "aliceFailedAt": None, "waitingForICloud": 0,
+                                     "waitingForAlice": 0, "needsAliceComparison": True})
+            store.record_alice_poll(101)
+            self.assertEqual(store.reconcile_shopping(["Сыр"], 102), (1, 1))
+
+        status = store.sync_status(True)
+        self.assertEqual((status["aliceReadAt"], status["aliceComparedAt"]), (101, 102))
+        self.assertEqual((status["waitingForICloud"], status["waitingForAlice"]), (1, 1))
+        self.assertFalse(status["needsAliceComparison"])
+        store.record_alice_poll(103, failed=True)
+        self.assertEqual(store.sync_status(True)["aliceFailedAt"], 103)
+        store.record_alice_poll(104)
+        self.assertIsNone(store.sync_status(True)["aliceFailedAt"])
+        with patch("kupasok.time.time", return_value=105):
+            status = self.post(path, dict(body, items=["Хлеб", "Молоко"]), BRIDGE)[1]["syncStatus"]
+        self.assertTrue(status["needsAliceComparison"])
+        self.assertEqual((status["icloudAt"], status["aliceReadAt"], status["aliceComparedAt"]), (105, 104, 102))
+
     def test_purchase_history_survives_cleanup_and_excludes_unpurchased_items(self):
         now = int(datetime(2026, 12, 7, 12, tzinfo=LOCAL_TIME).timestamp())
         cutoff = int(datetime(2026, 12, 7, tzinfo=LOCAL_TIME).timestamp())
