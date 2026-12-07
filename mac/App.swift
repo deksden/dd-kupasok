@@ -229,31 +229,38 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         model.prepareShopping()
         if window == nil {
             let preferredHeight: CGFloat = 680
+            let minimumHeight: CGFloat = 520
+            let frameName = "Kupasok List"
             let listWindow = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 440, height: preferredHeight),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable],
                 backing: .buffered, defer: false
             )
             listWindow.title = "Купасок"
-            listWindow.contentMinSize = NSSize(width: 360, height: 320)
-            listWindow.contentView = NSHostingView(rootView: ShoppingListView(model: model, openSettings: openSettings))
+            let content = NSHostingView(rootView: ShoppingListView(model: model, openSettings: openSettings))
+            content.sizingOptions = []
+            listWindow.contentView = content
             listWindow.isReleasedWhenClosed = false
-            let migration = "kupasokTallerListWindow"
-            if !listWindow.setFrameUsingName("Kupasok List") {
-                listWindow.center()
-            } else if !UserDefaults.standard.bool(forKey: migration),
-                      let visible = (listWindow.screen ?? NSScreen.main)?.visibleFrame {
+            listWindow.center()
+            // Registering the autosave name restores the previous frame.
+            listWindow.setFrameAutosaveName(frameName)
+            let sizingMigration = "kupasokListFrameAutosaveOrderFixed"
+            var minimumContentHeight = minimumHeight
+            if let visible = (listWindow.screen ?? NSScreen.main)?.visibleFrame {
                 var frame = listWindow.frame
-                let desired = listWindow.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 440,
-                                                                          height: preferredHeight)).height
-                let height = min(visible.height, max(frame.height, desired))
+                let chromeHeight = frame.height - listWindow.contentRect(forFrameRect: frame).height
+                minimumContentHeight = min(minimumHeight, max(1, visible.height - chromeHeight))
+                let needsExpansion = frame.height < minimumContentHeight + chromeHeight ||
+                    !UserDefaults.standard.bool(forKey: sizingMigration)
+                let desiredHeight = needsExpansion ? max(frame.height, preferredHeight + chromeHeight) : frame.height
+                let height = min(visible.height, desiredHeight)
                 frame.origin.y = min(visible.maxY - height, max(visible.minY, frame.maxY - height))
                 frame.size.height = height
                 listWindow.setFrame(frame, display: false)
+                UserDefaults.standard.set(true, forKey: sizingMigration)
             }
-            listWindow.setFrameAutosaveName("Kupasok List")
-            listWindow.saveFrame(usingName: "Kupasok List")
-            UserDefaults.standard.set(true, forKey: migration)
+            listWindow.contentMinSize = NSSize(width: 360, height: minimumContentHeight)
+            listWindow.saveFrame(usingName: frameName)
             window = listWindow
         }
         NSApp.activate()
