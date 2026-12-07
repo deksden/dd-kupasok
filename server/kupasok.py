@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Condition
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zoneinfo import ZoneInfo
@@ -570,6 +571,96 @@ def yandex_verified(token, client_id, owner):
             and identity.get("login") == owner)
 
 
+class ManualSync:
+    active = {"icloud", "ready", "running", "apply"}
+
+    def __init__(self, store):
+        self.store = store
+        self.changed = Condition()
+        self.id = None
+        self.phase = "interrupted"
+        self.expires_at = 0
+        self.uploaded = False
+        self.rounds = 0
+
+    def set_phase(self, phase):
+        self.phase = phase
+        self.changed.notify_all()
+
+    def expire(self):
+        if self.phase in self.active and time.monotonic() >= self.expires_at:
+            self.set_phase("pending" if self.uploaded else "waitingForMac")
+
+    def request(self, request_id, alice_enabled):
+        with self.changed:
+            self.expire()
+            if request_id is None and self.phase not in self.active:
+                self.id = str(uuid.uuid4())
+                self.expires_at = time.monotonic() + 60
+                self.uploaded = False
+                self.rounds = 0
+                self.set_phase("icloud")
+            if request_id is not None and request_id != self.id:
+                return {"id": request_id, "phase": "interrupted"}
+            response = {"id": self.id, "phase": self.phase}
+            if self.phase not in self.active:
+                response["syncStatus"] = self.store.sync_status(alice_enabled)
+            return response
+
+    def wait_for_mac(self):
+        def needs_mac():
+            self.expire()
+            return self.phase in {"icloud", "apply"} or (self.phase == "running" and not self.uploaded)
+
+        with self.changed:
+            return self.changed.wait_for(needs_mac, timeout=15)
+
+    def snapshot_received(self, alice_enabled):
+        with self.changed:
+            self.expire()
+            if self.phase in {"icloud", "running"}:
+                self.uploaded = True
+                if self.phase == "icloud":
+                    self.set_phase("ready" if alice_enabled else "aliceUnavailable")
+            elif self.phase == "apply" and not self.store.pending():
+                self.set_phase("ready")
+
+    def wait_for_alice(self, seconds):
+        with self.changed:
+            self.changed.wait_for(lambda: self.phase in {"icloud", "ready"}, timeout=seconds)
+
+    def begin_alice(self, mac_timeout=8):
+        with self.changed:
+            self.expire()
+            self.changed.wait_for(lambda: self.phase != "icloud", timeout=mac_timeout)
+            self.expire()
+            if self.phase in {"icloud", "ready"}:
+                self.rounds += 1
+                self.set_phase("running")
+                return self.id
+
+    def finish_alice(self, request_id, failed):
+        if request_id is None:
+            return
+        with self.changed:
+            self.expire()
+            if self.id != request_id or self.phase != "running":
+                return
+            if failed:
+                self.set_phase("aliceError")
+            elif not self.uploaded:
+                self.set_phase("waitingForMac")
+            else:
+                status = self.store.sync_status(True)
+                pending = status["waitingForICloud"] or status["waitingForAlice"] or status["needsAliceComparison"]
+                if not pending:
+                    self.set_phase("done")
+                elif self.rounds >= 2:
+                    self.set_phase("pending")
+                else:
+                    self.set_phase("apply" if status["waitingForICloud"] else "ready")
+
+
 class Handler(BaseHTTPRequestHandler):
     def setup(self):
         self.request.settimeout(2)
@@ -618,11 +709,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.path.removeprefix(MOBILE_PREFIX), token, self.server.bridge_token, self.read_json
             )
         if self.path in {"/kupasok/sync/pull", "/kupasok/sync/push", "/kupasok/sync/deduplicate",
-                         "/kupasok/sync/purchase-settings"}:
+                         "/kupasok/sync/purchase-settings", "/kupasok/sync/wake"}:
             if not token or not hmac.compare_digest(token, self.server.bridge_token):
                 return 401, {"error": "unauthorized"}
             if self.path.endswith("/pull"):
                 return 200, {"commands": self.server.store.pending()}
+            if self.path.endswith("/wake"):
+                self.read_json()
+                return 200, {"sync": self.server.manual_sync.wait_for_mac()}
             payload = self.read_json()
             if self.path.endswith("/purchase-settings"):
                 return 200, self.server.store.set_purchase_settings(payload)
@@ -644,6 +738,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise InvalidRequest("Invalid snapshot")
             purchases = purchase_snapshot(payload["purchases"]) if "purchases" in payload else None
             clear_before = self.server.store.receive(items, applied, int(time.time()), purchases)
+            if payload.get("snapshotComplete") is not False:
+                self.server.manual_sync.snapshot_received(self.server.alice_enabled)
             response = {"ok": True}
             if purchases is not None:
                 response.update(purchasesSaved=True, clearBefore=clear_before)
@@ -700,8 +796,10 @@ def make_server(address, db_path, bridge_token, client_id="", owner="", verifier
     server.client_id = client_id
     server.owner = owner
     server.verify = verifier
+    server.manual_sync = ManualSync(store)
     try:
-        server.mobile = Mobile(store, bridge_token, openrouter_key, mobile_model)
+        server.mobile = Mobile(store, bridge_token, openrouter_key, mobile_model,
+                               manual_sync=lambda request_id: server.manual_sync.request(request_id, server.alice_enabled))
     except Exception:
         server.server_close()
         raise
@@ -723,5 +821,6 @@ if __name__ == "__main__":
         if server.alice_enabled:
             from alice_import import start
 
-            start(alice_credential, server.store, server.mobile.classifier, MAX_ITEM, MAX_SNAPSHOT_ITEMS)
+            start(alice_credential, server.store, server.mobile.classifier, MAX_ITEM, MAX_SNAPSHOT_ITEMS,
+                  server.manual_sync)
         server.serve_forever()

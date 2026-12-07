@@ -25,6 +25,8 @@ final class ShoppingModel {
     private(set) var connected = false
     private(set) var connecting = false
     private(set) var serverProblem: String?
+    private(set) var isSynchronizing = false
+    private(set) var syncMessage: String?
     private var marks: [String: Mark] = [:]
     private var placements: [String: ShoppingPlacement] = [:]
     var error: String?
@@ -178,6 +180,29 @@ final class ShoppingModel {
         } catch {
             if current == readVersion { self.error = error.localizedDescription }
         }
+    }
+
+    func synchronize() async {
+        guard !isSynchronizing else { return }
+        isSynchronizing = true
+        syncMessage = nil
+        defer { isSynchronizing = false }
+        guard let token else {
+            await reload()
+            syncMessage = "Подключите сервер, чтобы синхронизировать список с Алисой."
+            return
+        }
+        do {
+            let result = try await api.synchronize(token: token)
+            if self.token == token { syncMessage = result.message }
+        } catch is CancellationError {
+            return
+        } catch {
+            if self.token == token {
+                syncMessage = error is URLError ? "Нет связи с сервером." : "Не удалось запустить синхронизацию."
+            }
+        }
+        await reload()
     }
 
     func select(_ id: String) async {

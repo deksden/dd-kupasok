@@ -17,6 +17,12 @@ struct ShoppingView: View {
             } else if model.listID == nil {
                 listSelection
             } else {
+                if let message = model.syncMessage {
+                    Text(message)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 18)
+                }
                 shoppingList
             }
         }
@@ -66,6 +72,21 @@ struct ShoppingView: View {
                     .fixedSize()
                     .font(.subheadline)
                     .tint(accent)
+                Button {
+                    Task { await model.synchronize() }
+                } label: {
+                    Group {
+                        if model.isSynchronizing {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "arrow.clockwise").font(.title3)
+                        }
+                    }
+                    .frame(minWidth: 44, minHeight: 44)
+                }
+                .foregroundStyle(accent)
+                .disabled(model.isSynchronizing)
+                .accessibilityLabel("Синхронизировать сейчас")
             }
             Button {
                 showConnection = true
@@ -133,7 +154,7 @@ struct ShoppingView: View {
         .listSectionSpacing(10)
         .scrollContentBackground(.hidden)
         .contentMargins(.bottom, 82, for: .scrollContent)
-        .refreshable { await model.reload() }
+        .refreshable { await model.synchronize() }
         .overlay(alignment: .bottomTrailing) {
             Button {
                 presentedEditor = ShoppingEditor.Selection(item: nil)

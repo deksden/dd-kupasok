@@ -9,6 +9,8 @@ final class SyncModel: ObservableObject {
     @Published private(set) var problem: String?
     @Published private(set) var sectionsProblem: String?
     @Published private(set) var isSyncing = false
+    @Published private(set) var isManualSyncing = false
+    @Published private(set) var manualSyncProblem: String?
     @Published private(set) var listSyncStatus: ListSyncStatus?
 
     private let configURL: URL
@@ -52,6 +54,40 @@ final class SyncModel: ObservableObject {
                 let message = syncErrorMessage(error)
                 if problem != message { report(message) }
                 problem = message
+            }
+        }
+    }
+
+    func manualSync() {
+        guard !isManualSyncing else { return }
+        isManualSyncing = true
+        manualSyncProblem = nil
+        Task {
+            defer { isManualSyncing = false }
+            do {
+                let bridge = try self.bridge ?? Bridge(configURL: configURL)
+                self.bridge = bridge
+                try await bridge.authorize()
+                let result = try await bridge.requestManualSync()
+                if let status = result.syncStatus { listSyncStatus = status }
+                if result.phase != "done" { manualSyncProblem = result.message }
+            } catch {
+                manualSyncProblem = syncErrorMessage(error)
+            }
+        }
+    }
+
+    func listenForSyncRequests() async {
+        while !Task.isCancelled {
+            do {
+                let bridge = try self.bridge ?? Bridge(configURL: configURL)
+                self.bridge = bridge
+                if try await bridge.waitForSyncRequest() {
+                    syncNow()
+                    try await Task.sleep(for: .seconds(2))
+                }
+            } catch {
+                try? await Task.sleep(for: .seconds(10))
             }
         }
     }
@@ -194,6 +230,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private var window: NSWindow?
     private var settingsWindow: NSWindow?
     private var timer: Timer?
+    private var syncListener: Task<Void, Never>?
     private let status = NSMenuItem()
     private let sync = NSMenuItem(title: "Синхронизировать сейчас", action: #selector(syncNow), keyEquivalent: "r")
 
@@ -261,7 +298,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
             launchEvent?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
         if showOnLaunch && !launchedAtLogin { openList() }
         model.syncNow(requestAccess: true)
+        syncListener = Task { await model.listenForSyncRequests() }
     }
+
+    func applicationWillTerminate(_ notification: Notification) { syncListener?.cancel() }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         openList()
@@ -269,9 +309,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
     func menuWillOpen(_ menu: NSMenu) {
-        status.title = model.isSyncing ? "Синхронизация…" :
+        status.title = model.isSyncing || model.isManualSyncing ? "Синхронизация…" :
             model.problem == nil ? model.syncSummary : "Синхронизация прервана"
-        sync.isEnabled = !model.isSyncing
+        sync.isEnabled = !model.isManualSyncing
     }
 
     private func menuItem(_ title: String, _ action: Selector, key: String) -> NSMenuItem {
@@ -323,7 +363,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         window?.makeKeyAndOrderFront(nil)
     }
 
-    @objc private func syncNow() { model.syncNow(requestAccess: true) }
+    @objc private func syncNow() { model.manualSync() }
     @objc private func openSettings() {
         if settingsWindow == nil {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 330),

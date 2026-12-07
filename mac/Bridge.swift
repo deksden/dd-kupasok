@@ -40,6 +40,7 @@ private struct Snapshot: Encodable {
     let items: [String]
     let applied: [String]
     let purchases: PurchaseSnapshot
+    let snapshotComplete: Bool
     let includeSyncStatus = true
 }
 
@@ -62,15 +63,8 @@ private struct Acknowledgment: Decodable {
     let syncStatus: ListSyncStatus?
 }
 
-struct ListSyncStatus: Decodable {
-    let icloudAt: TimeInterval?
-    let aliceEnabled: Bool
-    let aliceReadAt: TimeInterval?
-    let aliceComparedAt: TimeInterval?
-    let aliceFailedAt: TimeInterval?
-    let waitingForICloud: Int
-    let waitingForAlice: Int
-    let needsAliceComparison: Bool
+private struct Wake: Decodable {
+    let sync: Bool
 }
 
 struct PurchaseSettings: Codable {
@@ -122,6 +116,7 @@ final class Bridge {
     private let config: Configuration
     private let api: KupasokAPI
     private let duplicateAPI: KupasokAPI
+    private let wakeAPI: KupasokAPI
     private let sections: SectionSync
     private let receiptsURL: URL
     private(set) var sectionsProblem: String?
@@ -139,6 +134,7 @@ final class Bridge {
         let transport = KupasokAPI(server: config.server)
         api = transport
         duplicateAPI = KupasokAPI(server: config.server, timeout: 12)
+        wakeAPI = KupasokAPI(server: config.server, timeout: 20)
         sections = SectionSync(api: MobileAPI(transport: transport), token: config.token,
                                receiptsURL: configURL.deletingLastPathComponent().appending(path: "sections.json"))
     }
@@ -191,6 +187,15 @@ final class Bridge {
 
     func issuePairingCode() async throws -> KupasokAPI.PairingCode {
         try await api.issuePairingCode(bridgeToken: config.token)
+    }
+
+    func requestManualSync() async throws -> MobileAPI.SyncResult {
+        try await MobileAPI(transport: api).synchronize(token: config.token)
+    }
+
+    func waitForSyncRequest() async throws -> Bool {
+        let wake: Wake = try await wakeAPI.post("kupasok/sync/wake", token: config.token)
+        return wake.sync
     }
 
     func classificationSettings(model: String?) async throws -> ClassificationSettings {
@@ -445,7 +450,8 @@ final class Bridge {
         for offset in stride(from: 0, to: max(1, purchases.completed.count), by: 500) {
             let batch = Array(purchases.completed[offset..<min(offset + 500, purchases.completed.count)])
             let snapshot = PurchaseSnapshot(openIDs: purchases.openIDs, completed: batch)
-            let body = try JSONEncoder().encode(Snapshot(items: titles, applied: applied, purchases: snapshot))
+            let body = try JSONEncoder().encode(Snapshot(items: titles, applied: applied, purchases: snapshot,
+                                                        snapshotComplete: offset + 500 >= purchases.completed.count))
             let ack: Acknowledgment = try await post("push", body: body)
             guard ack.ok else { throw BridgeError.serverRejected }
             syncStatus = ack.syncStatus

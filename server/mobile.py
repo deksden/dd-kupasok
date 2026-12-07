@@ -1,4 +1,4 @@
-"""Device pairing and the iPhone's read-only access to shopping metadata."""
+"""Device pairing, shopping metadata and manual list synchronization."""
 
 import hashlib
 import hmac
@@ -9,7 +9,7 @@ import time
 from classification import GROUPS, Classifier
 
 PREFIX = "/kupasok/mobile/v1/"
-ROUTES = frozenset(("pairing/issue", "pairing/redeem", "groups", "classify", "classification/settings", "shopping/rules", "logout"))
+ROUTES = frozenset(("pairing/issue", "pairing/redeem", "groups", "classify", "classification/settings", "shopping/rules", "logout", "sync"))
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 CODE_LENGTH = 6
 CODE_TTL = 10 * 60
@@ -29,8 +29,9 @@ class PairingLimited(Exception):
 
 
 class Mobile:
-    def __init__(self, store, bridge_token, openrouter_key="", model="perplexity/pplx-decider-v1.3:free"):
+    def __init__(self, store, bridge_token, openrouter_key, model, *, manual_sync):
         self.store = store
+        self.manual_sync = manual_sync
         self.pairing_key = bridge_token.encode()
         with store.db() as db:
             db.executescript("""
@@ -110,7 +111,7 @@ class Mobile:
                 return 200, self.store.update_shopping_rules(read_body())
             return self.classifier.settings(read_body())
 
-        is_bridge = path in {"groups", "classify"} and bool(token) and hmac.compare_digest(token, bridge_token)
+        is_bridge = path in {"groups", "classify", "sync"} and bool(token) and hmac.compare_digest(token, bridge_token)
         if not is_bridge and not re.fullmatch(r"kp1_[A-Za-z0-9_-]{43}", token):
             return 401, DENIED
         token_hash = digest(token)
@@ -126,6 +127,12 @@ class Mobile:
         if path == "groups":
             return 200, {"groups": GROUPS, "revision": self.classifier.revision_for(self.classifier.selected_model())}
         payload = read_body()
+        if path == "sync":
+            request_id = payload.get("id")
+            if request_id is not None and (not isinstance(request_id, str)
+                                           or not re.fullmatch(r"[0-9a-f-]{36}", request_id)):
+                return 400, INVALID
+            return 200, self.manual_sync(request_id)
         titles = payload.get("titles")
         if (not isinstance(titles, list) or len(titles) > 24
                 or any(not isinstance(title, str) or not title.strip() or len(title) > 180 for title in titles)):

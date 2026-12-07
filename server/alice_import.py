@@ -201,7 +201,7 @@ async def sync_once(dialog, store, classifier, max_item, max_items, not_sent=())
     return count, incoming, outgoing
 
 
-async def poll(credential, store, classifier, max_item, max_items):
+async def poll(credential, store, classifier, max_item, max_items, manual_sync):
     from aiohttp import ClientConnectorError, ClientSession, ClientTimeout
     from alice_vendor.yandex_dialog import YandexDialog
     from alice_vendor.yandex_session import YandexSession
@@ -216,6 +216,7 @@ async def poll(credential, store, classifier, max_item, max_items):
         healthy = False
         failures = 0
         while True:
+            request_id = await asyncio.to_thread(manual_sync.begin_alice)
             draining = False
             try:
                 if not healthy and not await session.login_token(token):
@@ -223,6 +224,7 @@ async def poll(credential, store, classifier, max_item, max_items):
                 pending_before = len(store.pending_alice_purchases())
                 count, incoming, outgoing = await sync_once(dialog, store, classifier, max_item, max_items,
                                                             not_sent=(ClientConnectorError,))
+                manual_sync.finish_alice(request_id, failed=False)
                 draining = 0 < len(store.pending_alice_purchases()) < pending_before
                 if not healthy or incoming or outgoing:
                     LOG.info("Alice shopping sync read %d items, queued %d for iCloud and %d for Alice",
@@ -233,15 +235,16 @@ async def poll(credential, store, classifier, max_item, max_items):
                 healthy = False
                 failures += 1
                 store.record_alice_poll(int(time.time()), failed=True)
+                manual_sync.finish_alice(request_id, failed=True)
                 if failures == 1 or failures % 10 == 0:
                     LOG.warning("Alice shopping import failed (%s)", type(error).__name__)
-            await asyncio.sleep(5 if draining else 60 if failures < 3 else 300)
+            await asyncio.to_thread(manual_sync.wait_for_alice, 5 if draining else 60 if failures < 3 else 300)
 
 
-def start(credential, store, classifier, max_item, max_items):
+def start(credential, store, classifier, max_item, max_items, manual_sync):
     def run():
         try:
-            asyncio.run(poll(credential, store, classifier, max_item, max_items))
+            asyncio.run(poll(credential, store, classifier, max_item, max_items, manual_sync))
         except Exception as error:
             LOG.error("Alice shopping import could not start (%s)", type(error).__name__)
             store.record_alice_poll(int(time.time()), failed=True)

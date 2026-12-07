@@ -31,7 +31,7 @@ struct ShoppingListView: View {
             VStack(alignment: .leading, spacing: 4) {
                 statusRow("iCloud", indicator: model.icloudIndicator)
                 statusRow("Алиса", indicator: model.aliceIndicator)
-                if let problem = model.problem ?? model.sectionsProblem {
+                if let problem = model.problem ?? model.manualSyncProblem ?? model.sectionsProblem {
                     Label(problem, systemImage: "exclamationmark.circle")
                         .foregroundStyle(.orange)
                 }
@@ -46,9 +46,9 @@ struct ShoppingListView: View {
             .accessibilityLabel("Настройки")
             .help("Настройки")
             Button {
-                model.syncNow(requestAccess: true)
+                model.manualSync()
             } label: {
-                if model.isSyncing {
+                if model.isManualSyncing {
                     ProgressView()
                         .controlSize(.small)
                         .frame(width: 20)
@@ -57,7 +57,7 @@ struct ShoppingListView: View {
                         .frame(width: 20)
                 }
             }
-            .disabled(model.isSyncing)
+            .disabled(model.isManualSyncing)
             .controlSize(.regular)
             .help("Синхронизировать сейчас")
             .accessibilityLabel("Синхронизировать сейчас")

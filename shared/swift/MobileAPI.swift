@@ -1,6 +1,36 @@
 import Foundation
 
+struct ListSyncStatus: Decodable, Sendable {
+    let icloudAt: TimeInterval?
+    let aliceEnabled: Bool
+    let aliceReadAt: TimeInterval?
+    let aliceComparedAt: TimeInterval?
+    let aliceFailedAt: TimeInterval?
+    let waitingForICloud: Int
+    let waitingForAlice: Int
+    let needsAliceComparison: Bool
+}
+
 struct MobileAPI: Sendable {
+    struct SyncResult: Decodable, Sendable {
+        let id: String
+        let phase: String
+        let syncStatus: ListSyncStatus?
+
+        var isRunning: Bool { ["icloud", "ready", "running", "apply"].contains(phase) }
+
+        var message: String {
+            switch phase {
+            case "done": "Списки сверены"
+            case "waitingForMac": "Обмен с iCloud ждёт Купасок на Mac."
+            case "aliceUnavailable": "Список Алисы ещё не подключён."
+            case "aliceError": "Не удалось синхронизировать список Алисы."
+            case "pending", "icloud", "ready", "running", "apply": "Обмен ещё не завершён. Проверьте список чуть позже."
+            default: "Синхронизация прервана. Попробуйте ещё раз."
+            }
+        }
+    }
+
     struct Group: Codable, Identifiable, Sendable {
         let id: String
         let name: String
@@ -51,6 +81,19 @@ struct MobileAPI: Sendable {
 
     func classify(titles: [String], token: String) async throws -> Classification {
         try await transport.post(prefix + "classify", token: token, body: JSONEncoder().encode(Titles(titles: titles)))
+    }
+
+    func synchronize(token: String) async throws -> SyncResult {
+        let path = prefix + "sync"
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(64))
+        var result: SyncResult = try await transport.post(path, token: token)
+        while result.isRunning && clock.now < deadline {
+            try await Task.sleep(for: .seconds(1))
+            let body = try JSONEncoder().encode(["id": result.id])
+            result = try await transport.post(path, token: token, body: body)
+        }
+        return result
     }
 
     func logout(token: String) async throws {

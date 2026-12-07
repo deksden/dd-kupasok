@@ -95,6 +95,60 @@ class ShoppingFlow(unittest.TestCase):
         self.assertTrue(status["needsAliceComparison"])
         self.assertEqual((status["icloudAt"], status["aliceReadAt"], status["aliceComparedAt"]), (105, 104, 102))
 
+    def test_manual_sync_wakes_mac_and_alice_then_waits_for_import_confirmation(self):
+        store = self.server.store
+        manual = self.server.manual_sync
+        self.server.alice_enabled = True
+        path = "mobile/v1/sync"
+        code = self.post("mobile/v1/pairing/issue", {}, BRIDGE)[1]["code"]
+        phone = self.post("mobile/v1/pairing/redeem", {"code": code})[1]["token"]
+        self.assertEqual(self.post(path, {}, OWNER)[0], 401)
+        self.assertEqual(self.post("sync/wake", {}, phone)[0], 401)
+        job = self.post(path, {}, phone)[1]
+        self.assertEqual(job["phase"], "icloud")
+        self.assertEqual(self.post(path, {}, BRIDGE)[1], job)
+        self.assertEqual(self.post("sync/wake", {}, BRIDGE), (200, {"sync": True}))
+
+        status_query = {"id": job["id"]}
+        snapshot = {"items": ["Хлеб"], "applied": [], "snapshotComplete": False}
+        self.post("sync/push", snapshot, BRIDGE)
+        self.assertEqual(self.post(path, status_query, phone)[1]["phase"], "icloud")
+        self.post("sync/push", dict(snapshot, snapshotComplete=True), BRIDGE)
+        self.assertEqual(manual.begin_alice(mac_timeout=0), job["id"])
+        dialog = AsyncMock()
+        with patch("alice_import.fetch_list", side_effect=[["Яблоки"], ["Яблоки", "Хлеб"], ["Яблоки", "Хлеб"]]):
+            asyncio.run(sync_once(dialog, store, self.server.mobile.classifier, 180, 100))
+            manual.finish_alice(job["id"], failed=False)
+            self.assertEqual(self.post(path, status_query, phone)[1]["phase"], "apply")
+            self.assertEqual(self.post("sync/wake", {}, BRIDGE), (200, {"sync": True}))
+            commands = self.post("sync/pull", {}, BRIDGE)[1]["commands"]
+            self.assertEqual([item["title"] for item in commands], ["Яблоки"])
+            self.post("sync/push", {"items": ["Хлеб", "Яблоки"], "applied": [commands[0]["id"]]}, BRIDGE)
+            self.assertEqual(manual.begin_alice(mac_timeout=0), job["id"])
+            asyncio.run(sync_once(dialog, store, self.server.mobile.classifier, 180, 100))
+            manual.finish_alice(job["id"], failed=False)
+        dialog._send.assert_awaited_once_with("Добавь в список покупок Хлеб", timeout=16)
+        result = self.post(path, status_query, phone)[1]
+        self.assertEqual(result["phase"], "done")
+        self.assertEqual(result["syncStatus"]["waitingForICloud"], 0)
+        self.assertEqual(result["syncStatus"]["waitingForAlice"], 0)
+
+    def test_manual_sync_reports_unavailable_mac_or_alice(self):
+        path = "mobile/v1/sync"
+        manual = self.server.manual_sync
+        self.server.alice_enabled = True
+        job = self.post(path, {}, BRIDGE)[1]
+        request = {"id": job["id"]}
+        self.assertEqual(manual.begin_alice(mac_timeout=0), job["id"])
+        manual.finish_alice(job["id"], failed=False)
+        self.assertEqual(self.post(path, request, BRIDGE)[1]["phase"], "waitingForMac")
+
+        job = self.post(path, {}, BRIDGE)[1]
+        self.post("sync/push", {"items": [], "applied": []}, BRIDGE)
+        self.assertEqual(manual.begin_alice(mac_timeout=0), job["id"])
+        manual.finish_alice(job["id"], failed=True)
+        self.assertEqual(self.post(path, {"id": job["id"]}, BRIDGE)[1]["phase"], "aliceError")
+
     def test_purchase_history_survives_cleanup_and_excludes_unpurchased_items(self):
         now = int(datetime(2026, 12, 7, 12, tzinfo=LOCAL_TIME).timestamp())
         cutoff = int(datetime(2026, 12, 7, tzinfo=LOCAL_TIME).timestamp())

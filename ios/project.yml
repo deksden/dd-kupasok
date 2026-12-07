@@ -18,7 +18,7 @@ targets:
       properties:
         CFBundleDisplayName: Купасок
         CFBundleShortVersionString: "1.0"
-        CFBundleVersion: "7"
+        CFBundleVersion: "8"
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

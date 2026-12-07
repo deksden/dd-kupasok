@@ -1,6 +1,21 @@
 @kupasok {
-  path /kupasok/alice /kupasok/sync/pull /kupasok/sync/push /kupasok/sync/purchase-settings /kupasok/mobile/v1/pairing/issue /kupasok/mobile/v1/pairing/redeem /kupasok/mobile/v1/groups /kupasok/mobile/v1/classify /kupasok/mobile/v1/classification/settings /kupasok/mobile/v1/shopping/rules /kupasok/mobile/v1/logout
+  path /kupasok/alice /kupasok/sync/pull /kupasok/sync/push /kupasok/sync/purchase-settings /kupasok/mobile/v1/pairing/issue /kupasok/mobile/v1/pairing/redeem /kupasok/mobile/v1/groups /kupasok/mobile/v1/classify /kupasok/mobile/v1/classification/settings /kupasok/mobile/v1/shopping/rules /kupasok/mobile/v1/logout /kupasok/mobile/v1/sync
   method POST
+}
+@kupasokWake {
+  path /kupasok/sync/wake
+  method POST
+}
+handle @kupasokWake {
+  request_body {
+    max_size 1KB
+  }
+  reverse_proxy 127.0.0.1:8795 {
+    transport http {
+      dial_timeout 500ms
+      response_header_timeout 18s
+    }
+  }
 }
 @kupasokDeduplicate {
   path /kupasok/sync/deduplicate
