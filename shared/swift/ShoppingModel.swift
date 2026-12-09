@@ -16,6 +16,11 @@ final class ShoppingModel {
         let labels: [MobileAPI.Label]
     }
 
+    private struct QueuedList: Codable {
+        let listID: String
+        let snapshot: ReminderListSnapshot
+    }
+
     private(set) var reminders: [ShoppingReminder] = []
     private(set) var choices: [ReminderStore.ListChoice] = []
     private(set) var authorization: EKAuthorizationStatus = .notDetermined
@@ -27,6 +32,7 @@ final class ShoppingModel {
     private(set) var serverProblem: String?
     private(set) var isSynchronizing = false
     private(set) var syncMessage: String?
+    private(set) var listSyncProblem: String?
     private var marks: [String: Mark] = [:]
     private var placements: [String: ShoppingPlacement] = [:]
     var error: String?
@@ -42,21 +48,31 @@ final class ShoppingModel {
     private let credential: DeviceCredential?
     private let defaults: UserDefaults
     private let fixedListID: String?
+    private let listQueueURL: URL?
     private var token: String?
     private var labelTask: Task<Void, Never>?
     private var readVersion = 0
+    private var lastReadListID: String?
+    private var queuedList: QueuedList?
+    private var lastCapture: QueuedList?
+    private var listSendTask: Task<Void, Never>?
 
     init(store: ReminderStore, api: MobileAPI, credential: DeviceCredential? = nil, defaults: UserDefaults,
-         fixedListID: String? = nil, bridgeToken: String? = nil) {
+         fixedListID: String? = nil, bridgeToken: String? = nil, listQueueURL: URL? = nil) {
         self.store = store
         self.api = api
         self.credential = credential
         self.defaults = defaults
         self.fixedListID = fixedListID
+        self.listQueueURL = listQueueURL
         showBought = defaults.bool(forKey: "showBought")
         listID = fixedListID ?? defaults.string(forKey: "listID")
         token = bridgeToken ?? credential?.read()
         connected = token != nil
+        if let listQueueURL, let data = try? Data(contentsOf: listQueueURL) {
+            queuedList = try? JSONDecoder().decode(QueuedList.self, from: data)
+            lastCapture = queuedList
+        }
         if connected, let data = defaults.data(forKey: "labels"),
            let cache = try? JSONDecoder().decode(Cache.self, from: data) {
             catalog = cache.catalog
@@ -132,7 +148,10 @@ final class ShoppingModel {
         defer { monitor.cancel() }
         var online: Bool?
         for await connected in updates {
-            if online == false, connected { updateLabels() }
+            if online == false, connected {
+                sendQueuedList()
+                updateLabels()
+            }
             online = connected
         }
     }
@@ -150,7 +169,7 @@ final class ShoppingModel {
         }
     }
 
-    func reload() async {
+    func reload(forceListUpload: Bool = false) async {
         readVersion += 1
         let current = readVersion
         authorization = store.authorization
@@ -158,6 +177,7 @@ final class ShoppingModel {
         guard let listID = fixedListID ?? listID, choices.contains(where: { $0.id == listID }) else {
             reminders = []
             self.listID = nil
+            lastReadListID = nil
             labelTask?.cancel()
             return
         }
@@ -166,6 +186,8 @@ final class ShoppingModel {
             let values = try await store.read(listID: listID)
             guard current == readVersion, self.listID == listID else { return }
             reminders = values
+            lastReadListID = listID
+            queueList(force: forceListUpload)
             let currentTitles = Dictionary(values.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
             let currentPlacements = placements.filter { id, placement in currentTitles[id] == placement.raw }
             if currentPlacements != placements {
@@ -187,8 +209,8 @@ final class ShoppingModel {
         isSynchronizing = true
         syncMessage = nil
         defer { isSynchronizing = false }
+        await reload()
         guard let token else {
-            await reload()
             syncMessage = "Подключите сервер, чтобы синхронизировать список с Алисой."
             return
         }
@@ -205,10 +227,91 @@ final class ShoppingModel {
         await reload()
     }
 
+    func watchListUploads() async {
+        guard listQueueURL != nil else { return }
+        while !Task.isCancelled {
+            queueList()
+            try? await Task.sleep(for: .seconds(30))
+        }
+    }
+
+    private func queueList(action: ShoppingReminder? = nil, removed: Bool = false, force: Bool = false) {
+        guard let listQueueURL, let listID, listID == lastReadListID, token != nil else { return }
+        let now = ReminderListSnapshot.timestamp()
+        let items = ReminderListSnapshot.entries(reminders)
+        if !force, action == nil, let lastCapture, lastCapture.listID == listID,
+           lastCapture.snapshot.items == items, now - lastCapture.snapshot.capturedAt < 20_000 {
+            sendQueuedList()
+            return
+        }
+        let captured = max(now, (lastCapture?.snapshot.capturedAt ?? 0) + 1)
+        var actions = queuedList?.listID == listID ? queuedList?.snapshot.actions ?? [] : []
+        if var entry = action?.listEntry() {
+            let localID = entry.localID
+            if let identity = (removed ? lastCapture?.snapshot.items : items)?.first(where: { $0.localID == localID }) {
+                entry.id = identity.id
+            }
+            entry.updatedAt = max(entry.updatedAt + 1, captured)
+            entry.removed = removed
+            actions.removeAll { $0.localID == entry.localID }
+            actions.append(entry)
+        }
+        let next = QueuedList(listID: listID, snapshot: ReminderListSnapshot(capturedAt: captured, items: items,
+                                                                          actions: actions))
+        queuedList = next
+        lastCapture = next
+        do {
+            try FileManager.default.createDirectory(at: listQueueURL.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try JSONEncoder().encode(next).write(to: listQueueURL, options: .atomic)
+        } catch {
+            listSyncProblem = "Не удалось сохранить список для отправки."
+        }
+        sendQueuedList()
+    }
+
+    private func sendQueuedList() {
+        guard let listQueueURL, let token, listSendTask == nil, let listID,
+              listID == lastReadListID, queuedList?.listID == listID else { return }
+        listSendTask = Task {
+            defer { listSendTask = nil }
+            while self.token == token, let upload = queuedList, upload.listID == self.listID {
+                do {
+                    let reply = try await api.uploadList(upload.snapshot, token: token)
+                    guard reply.ok, reply.purchasesSaved == true else {
+                        listSyncProblem = "Сервер не подтвердил сохранение списка."
+                        return
+                    }
+                    guard self.token == token, upload.listID == self.listID else { return }
+                    if queuedList?.snapshot.capturedAt == upload.snapshot.capturedAt {
+                        if FileManager.default.fileExists(atPath: listQueueURL.path) {
+                            try FileManager.default.removeItem(at: listQueueURL)
+                        }
+                        queuedList = nil
+                    }
+                    listSyncProblem = nil
+                    if let cutoff = reply.clearBefore {
+                        let recorded = Set(reply.recorded ?? [])
+                        let expired = upload.snapshot.items.filter { entry in
+                            recorded.contains(entry.localID) && entry.purchasedAt.map { $0 < cutoff } == true
+                        }
+                        if try await store.clearRecorded(expired, listID: upload.listID) { await reload() }
+                    }
+                } catch {
+                    if self.token == token {
+                        listSyncProblem = queuedList == nil ? "Не удалось очистить купленные." : "Изменения ждут отправки."
+                    }
+                    return
+                }
+            }
+        }
+    }
+
     func select(_ id: String) async {
         guard fixedListID == nil, choices.contains(where: { $0.id == id }) else { return }
         if defaults.string(forKey: "listID") != id {
             reminders = []
+            lastReadListID = nil
             labels = [:]
             marks = [:]
             placements = [:]
@@ -226,7 +329,9 @@ final class ShoppingModel {
         let text = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.unicodeScalars.count <= 180 else { return false }
         do {
-            try store.add(text, listID: listID)
+            let added = try store.add(text, listID: listID)
+            reminders.append(added)
+            queueList(action: added)
             await reload()
             return true
         } catch {
@@ -245,6 +350,7 @@ final class ShoppingModel {
             marks[item.id] = completed ? Mark(sequence: Date().timeIntervalSinceReferenceDate,
                                               completion: updated.completionDate) : nil
             saveMarks()
+            queueList(action: updated)
             await reload()
         } catch {
             self.error = error.localizedDescription
@@ -266,6 +372,7 @@ final class ShoppingModel {
                                                       joinedGroupAt: date, awaitingLabel: true)
             reminders[index] = saved
             savePlacements()
+            queueList(action: saved)
             await reload()
             return true
         } catch {
@@ -277,12 +384,13 @@ final class ShoppingModel {
     func remove(_ item: ShoppingReminder) async {
         guard let listID, reminders.contains(where: { $0.id == item.id }) else { return }
         do {
-            try store.remove(item, listID: listID)
+            let removed = try store.remove(item, listID: listID)
             reminders.removeAll { $0.id == item.id }
             marks.removeValue(forKey: item.id)
             placements.removeValue(forKey: item.id)
             saveMarks()
             savePlacements()
+            queueList(action: removed, removed: true)
             await reload()
         } catch {
             self.error = error.localizedDescription
@@ -305,6 +413,7 @@ final class ShoppingModel {
             token = replacement
             connected = true
             serverProblem = nil
+            queueList()
             updateLabels()
         } catch let failure as KupasokAPI.Failure {
             if case .rejected(401) = failure {
@@ -333,6 +442,8 @@ final class ShoppingModel {
 
     private func forgetConnection() {
         labelTask?.cancel()
+        listSendTask?.cancel()
+        listSyncProblem = nil
         token = nil
         connected = false
         clearLabels()

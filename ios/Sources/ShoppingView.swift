@@ -17,7 +17,7 @@ struct ShoppingView: View {
             } else if model.listID == nil {
                 listSelection
             } else {
-                if let message = model.syncMessage {
+                if let message = model.listSyncProblem ?? model.syncMessage {
                     Text(message)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -29,8 +29,11 @@ struct ShoppingView: View {
         .background(Color(uiColor: .systemGroupedBackground))
         .task { await model.watch() }
         .task(id: scenePhase) {
+            if scenePhase == .active { await model.watchListUploads() }
+        }
+        .task(id: scenePhase) {
             if scenePhase == .active {
-                await model.reload()
+                await model.reload(forceListUpload: true)
                 await model.watchConnectivity()
             } else {
                 model.pauseLabels()

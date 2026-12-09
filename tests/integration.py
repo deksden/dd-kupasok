@@ -149,6 +149,66 @@ class ShoppingFlow(unittest.TestCase):
         manual.finish_alice(job["id"], failed=True)
         self.assertEqual(self.post(path, {"id": job["id"]}, BRIDGE)[1]["phase"], "aliceError")
 
+    def test_phone_uploads_purchases_and_gets_clearance_without_mac(self):
+        start = int(datetime(2026, 12, 9, 15, tzinfo=LOCAL_TIME).timestamp())
+        tomorrow = int(datetime(2026, 12, 10, tzinfo=LOCAL_TIME).timestamp())
+        path = "mobile/v1/list"
+        bread = {"id": "a" * 64, "localID": "b" * 64, "title": "Хлеб", "createdAt": start * 1000,
+                 "updatedAt": start * 1000}
+        milk = dict(bread, id="c" * 64, localID="d" * 64, title="Молоко")
+        bought = dict(bread, updatedAt=(start + 1) * 1000, purchasedAt=start + 1)
+        with patch("kupasok.time.time", return_value=start):
+            code = self.post("mobile/v1/pairing/issue", {}, BRIDGE)[1]["code"]
+            phone = self.post("mobile/v1/pairing/redeem", {"code": code})[1]["token"]
+            self.assertEqual(self.post(path, {}, OWNER)[0], 401)
+            self.post("sync/purchase-settings", {"autoClear": True}, BRIDGE)
+            self.assertEqual(self.post(path, {"capturedAt": start * 1000, "items": [bread, milk]}, phone)[0], 200)
+        with patch("kupasok.time.time", return_value=start + 2):
+            update = {"capturedAt": (start + 2) * 1000, "items": [bought, milk], "actions": [bought]}
+            self.assertEqual(self.post(path, update, phone)[1]["recorded"], [bread["localID"]])
+            self.assertEqual(len(self.post(path, {}, phone)[1]["items"]), 2)
+            self.assertEqual(self.server.store.read()[0], ["Молоко"])
+            self.assertEqual(self.server.store.pending_alice_purchases(), [(bread["id"], "Хлеб", start + 1)])
+        with patch("kupasok.time.time", return_value=tomorrow):
+            self.assertEqual([item["title"] for item in self.post(path, {}, phone)[1]["items"]], ["Молоко"])
+            result = self.post(path, dict(update, capturedAt=tomorrow * 1000), phone)[1]
+            self.assertEqual((result["clearBefore"], result["recorded"]), (tomorrow, [bread["localID"]]))
+            self.post(path, {"capturedAt": tomorrow * 1000 + 1, "items": [milk]}, phone)
+        with sqlite3.connect(self.db) as connection:
+            self.assertEqual(connection.execute("SELECT title, purchased_at FROM purchase_history").fetchall(),
+                             [("Хлеб", start + 1)])
+
+    def test_phone_queue_keeps_latest_actions_and_rejects_stale_mac_state(self):
+        now = int(time.time())
+        path = "mobile/v1/list"
+        code = self.post("mobile/v1/pairing/issue", {}, BRIDGE)[1]["code"]
+        phone = self.post("mobile/v1/pairing/redeem", {"code": code})[1]["token"]
+        bread = {"id": "a" * 64, "localID": "b" * 64, "title": "Хлеб", "createdAt": now * 1000 - 10000,
+                 "updatedAt": now * 1000 - 9000}
+        mac_entry = dict(bread, localID="c" * 64)
+        completed = dict(bread, purchasedAt=now - 5, updatedAt=(now - 5) * 1000)
+        sent = {"capturedAt": now * 1000 - 4000, "items": [completed], "actions": [completed]}
+        self.assertEqual(self.post(path, sent, phone)[0], 200)
+        push = {"items": ["Хлеб"], "applied": [], "reminders": {"capturedAt": now * 1000, "items": [mac_entry]}}
+        self.assertEqual(self.post("sync/push", push, BRIDGE)[0], 200)
+        self.assertEqual(self.server.store.read()[0], [])
+        self.assertEqual(self.post(path, {}, phone)[1]["items"][0]["purchasedAt"], now - 5)
+
+        reopened = dict(bread, updatedAt=now * 1000 + 10)
+        self.assertEqual(self.post(path, {"capturedAt": now * 1000 + 11, "items": [reopened],
+                                          "actions": [reopened]}, phone)[0], 200)
+        self.post(path, sent, phone)  # An acknowledged offline batch may be replayed after a restart.
+        self.assertEqual(self.server.store.read()[0], ["Хлеб"])
+        self.assertIsNone(self.post(path, {}, phone)[1]["items"][0]["purchasedAt"])
+        with sqlite3.connect(self.db) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM purchase_history").fetchone()[0], 0)
+
+        removed = dict(completed, updatedAt=now * 1000 + 20, removed=True)
+        self.assertEqual(self.post(path, {"capturedAt": now * 1000 + 21, "items": [], "actions": [removed]}, phone)[0], 200)
+        self.assertEqual(self.post(path, {}, phone)[1]["items"], [])
+        with sqlite3.connect(self.db) as connection:
+            self.assertEqual(connection.execute("SELECT title FROM purchase_history").fetchall(), [("Хлеб",)])
+
     def test_purchase_history_survives_cleanup_and_excludes_unpurchased_items(self):
         now = int(datetime(2026, 12, 7, 12, tzinfo=LOCAL_TIME).timestamp())
         cutoff = int(datetime(2026, 12, 7, tzinfo=LOCAL_TIME).timestamp())

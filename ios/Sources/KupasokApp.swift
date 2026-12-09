@@ -6,7 +6,8 @@ struct KupasokApp: App {
         store: ReminderStore(),
         api: MobileAPI(transport: KupasokAPI(server: URL(string: "https://dd-bloggy.exe.xyz")!)),
         credential: DeviceCredential(service: "dev.deksden.kupasok.ios"),
-        defaults: .standard
+        defaults: .standard,
+        listQueueURL: .applicationSupportDirectory.appending(path: "list-sync.json")
     )
 
     var body: some Scene {

@@ -1,4 +1,3 @@
-import CryptoKit
 import EventKit
 import Foundation
 
@@ -39,28 +38,8 @@ private struct Pull: Decodable {
 private struct Snapshot: Encodable {
     let items: [String]
     let applied: [String]
-    let purchases: PurchaseSnapshot
-    let snapshotComplete: Bool
+    let reminders: ReminderListSnapshot
     let includeSyncStatus = true
-}
-
-private struct PurchaseSnapshot: Encodable {
-    let openIDs: [String]
-    let completed: [CompletedPurchase]
-}
-
-private struct CompletedPurchase: Encodable {
-    let id: String
-    let localID: String
-    let title: String
-    let purchasedAt: Int64
-}
-
-private struct Acknowledgment: Decodable {
-    let ok: Bool
-    let purchasesSaved: Bool?
-    let clearBefore: Int64?
-    let syncStatus: ListSyncStatus?
 }
 
 private struct Wake: Decodable {
@@ -104,10 +83,6 @@ private func purchaseKey(_ title: String) -> String {
     title.precomposedStringWithCanonicalMapping.lowercased()
         .replacingOccurrences(of: "ё", with: "е")
         .split(whereSeparator: \.isWhitespace).joined(separator: " ")
-}
-
-private func reminderKey(_ value: String) -> String {
-    SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
 }
 
 @MainActor
@@ -226,36 +201,6 @@ final class Bridge {
         reminders.filter { !$0.isCompleted }
             .sorted { ($0.creationDate ?? .distantPast, $0.calendarItemIdentifier) <
                       ($1.creationDate ?? .distantPast, $1.calendarItemIdentifier) }
-    }
-
-    private func purchaseSnapshot(_ reminders: [EKReminder]) -> (PurchaseSnapshot, Set<String>) {
-        let identities = reminders.map { reminder -> (stable: String, local: String) in
-            let local = reminderKey("local:" + reminder.calendarItemIdentifier)
-            guard let external = reminder.calendarItemExternalIdentifier, !external.isEmpty,
-                  let created = reminder.creationDate else { return (local, local) }
-            return (reminderKey("icloud:\(external):\(created.timeIntervalSince1970)"), local)
-        }
-        let counts = Dictionary(grouping: identities, by: \.stable)
-        var openIDs: [String] = []
-        var completed: [CompletedPurchase] = []
-        var reported = Set<String>()
-        for (reminder, keys) in zip(reminders, identities) {
-            let id = counts[keys.stable]?.count == 1 ? keys.stable : keys.local
-            if !reminder.isCompleted {
-                openIDs.append(keys.local)
-                if id != keys.local { openIDs.append(id) }
-                continue
-            }
-            guard let date = reminder.completionDate, date.timeIntervalSince1970 >= 1,
-                  let title = reminder.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else {
-                continue
-            }
-            let shortened = String(String.UnicodeScalarView(title.unicodeScalars.prefix(180)))
-            completed.append(CompletedPurchase(id: id, localID: keys.local, title: shortened,
-                                               purchasedAt: Int64(date.timeIntervalSince1970)))
-            reported.insert(reminder.calendarItemIdentifier)
-        }
-        return (PurchaseSnapshot(openIDs: openIDs, completed: completed), reported)
     }
 
     private func clearPurchased(_ recorded: [EKReminder], selected: Set<String>, before: Int64?) async throws -> Set<String> {
@@ -444,30 +389,24 @@ final class Bridge {
             reminder.title.flatMap { $0.isEmpty ? nil : $0 }
         }
         let titles = items.map { String(String.UnicodeScalarView($0.unicodeScalars.prefix(180))) }
-        let (purchases, reported) = purchaseSnapshot(current)
-        var savedPurchases = true
-        var clearBefore: Int64?
-        for offset in stride(from: 0, to: max(1, purchases.completed.count), by: 500) {
-            let batch = Array(purchases.completed[offset..<min(offset + 500, purchases.completed.count)])
-            let snapshot = PurchaseSnapshot(openIDs: purchases.openIDs, completed: batch)
-            let body = try JSONEncoder().encode(Snapshot(items: titles, applied: applied, purchases: snapshot,
-                                                        snapshotComplete: offset + 500 >= purchases.completed.count))
-            let ack: Acknowledgment = try await post("push", body: body)
-            guard ack.ok else { throw BridgeError.serverRejected }
-            syncStatus = ack.syncStatus
-            savedPurchases = savedPurchases && ack.purchasesSaved == true
-            clearBefore = ack.clearBefore
-        }
+        let snapshot = ReminderListSnapshot(capturedAt: ReminderListSnapshot.timestamp(),
+                                            items: ReminderListSnapshot.entries(current.map(ShoppingReminder.init)), actions: [])
+        let body = try JSONEncoder().encode(Snapshot(items: titles, applied: applied, reminders: snapshot))
+        let ack: ReminderListAcknowledgment = try await post("push", body: body)
+        guard ack.ok else { throw BridgeError.serverRejected }
+        syncStatus = ack.syncStatus
         if !applied.isEmpty {
             for key in applied {
                 if let id = UUID(uuidString: key) { receipts.removeValue(forKey: id) }
             }
             try saveReceipts(receipts)
         }
-        if !clearSelected.isEmpty && !savedPurchases { throw BridgeError.purchaseHistoryUnavailable }
-        let removedIDs = savedPurchases ? try await clearPurchased(
-            current.filter { reported.contains($0.calendarItemIdentifier) }, selected: clearSelected, before: clearBefore
-        ) : []
+        if !clearSelected.isEmpty && ack.purchasesSaved != true { throw BridgeError.purchaseHistoryUnavailable }
+        let recorded = Set(ack.recorded ?? [])
+        let confirmed = current.filter { reminder in
+            ShoppingReminder(reminder).listEntry().map { recorded.contains($0.localID) } == true
+        }
+        let removedIDs = try await clearPurchased(confirmed, selected: clearSelected, before: ack.clearBefore)
         do {
             try await sections.run(listID: config.listID, reminders: current.filter { !removedIDs.contains($0.calendarItemIdentifier) })
             sectionsProblem = nil

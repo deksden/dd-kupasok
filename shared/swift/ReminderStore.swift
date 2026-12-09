@@ -65,30 +65,28 @@ final class ReminderStore {
                     continuation.resume(throwing: Failure.readFailed)
                     return
                 }
-                let values = reminders.map { item in
-                    ShoppingReminder(id: item.calendarItemIdentifier, title: item.title ?? "",
-                                     notes: item.notes, completed: item.isCompleted,
-                                     completionDate: item.completionDate, creationDate: item.creationDate)
-                }
+                let values = reminders.map(ShoppingReminder.init)
                 continuation.resume(returning: values)
             }
             store.fetchReminders(matching: predicate, completion: snapshot)
         }
     }
 
-    func add(_ text: String, listID: String) throws {
+    @discardableResult
+    func add(_ text: String, listID: String) throws -> ShoppingReminder {
         let calendar = try list(listID)
         let reminder = EKReminder(eventStore: store)
         reminder.calendar = calendar
         reminder.title = text
         try store.save(reminder, commit: true)
+        return ShoppingReminder(reminder)
     }
 
     func mark(_ item: ShoppingReminder, completed: Bool, listID: String) throws -> ShoppingReminder {
         let reminder = try reminder(item.id, listID: listID)
         reminder.isCompleted = completed
         try store.save(reminder, commit: true)
-        return snapshot(reminder)
+        return ShoppingReminder(reminder)
     }
 
     func rename(_ item: ShoppingReminder, to title: String, listID: String) throws -> ShoppingReminder {
@@ -96,17 +94,37 @@ final class ReminderStore {
         guard reminder.title == item.title else { throw Failure.titleChanged }
         reminder.title = title
         try store.save(reminder, commit: true)
-        return snapshot(reminder)
+        return ShoppingReminder(reminder)
     }
 
-    private func snapshot(_ reminder: EKReminder) -> ShoppingReminder {
-        ShoppingReminder(id: reminder.calendarItemIdentifier, title: reminder.title ?? "",
-                                notes: reminder.notes, completed: reminder.isCompleted,
-                                completionDate: reminder.completionDate, creationDate: reminder.creationDate)
+    @discardableResult
+    func remove(_ item: ShoppingReminder, listID: String) throws -> ShoppingReminder {
+        let current = try reminder(item.id, listID: listID)
+        let value = ShoppingReminder(current)
+        try store.remove(current, commit: true)
+        return value
     }
 
-    func remove(_ item: ShoppingReminder, listID: String) throws {
-        try store.remove(reminder(item.id, listID: listID), commit: true)
+    func clearRecorded(_ records: [ReminderListEntry], listID: String) async throws -> Bool {
+        guard !records.isEmpty else { return false }
+        let known = Dictionary(uniqueKeysWithValues: records.map { ($0.localID, $0) })
+        let latest = try await read(listID: listID)
+        var removed = false
+        do {
+            for item in latest where item.completed {
+                guard let entry = item.listEntry(), let recorded = known[entry.localID],
+                      entry.purchasedAt == recorded.purchasedAt, entry.title == recorded.title,
+                      let fresh = try? reminder(item.id, listID: listID), fresh.isCompleted,
+                      fresh.completionDate == item.completionDate, fresh.title == item.title else { continue }
+                try store.remove(fresh, commit: false)
+                removed = true
+            }
+            if removed { try store.commit() }
+            return removed
+        } catch {
+            store.reset()
+            throw error
+        }
     }
 
     private func reminder(_ id: String, listID: String) throws -> EKReminder {

@@ -70,6 +70,41 @@ final class ReminderStoreTests: XCTestCase {
         let persisted = ShoppingModel(store: store, api: api, credential: DeviceCredential(service: suite), defaults: defaults)
         await persisted.reload()
         XCTAssertEqual(persisted.visiblePurchases.map(\.id), model.visiblePurchases.map(\.id))
+
+        let recorded = try XCTUnwrap(purchased.listEntry())
+        let removedRenamed = try await store.clearRecorded([recorded], listID: listID)
+        XCTAssertFalse(removedRenamed)
+        let confirmed = try XCTUnwrap(model.bought.first?.listEntry())
+        let removedConfirmed = try await store.clearRecorded([confirmed], listID: listID)
+        XCTAssertTrue(removedConfirmed)
+        let afterCleanup = try await store.read(listID: listID)
+        XCTAssertEqual(afterCleanup.count, 2)
+        XCTAssertEqual(afterCleanup.filter(\.completed).count, 1)
+
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let queueURL = directory.appending(path: "list-sync.json")
+        let offlineAPI = MobileAPI(transport: KupasokAPI(server: URL(string: "https://127.0.0.1:1")!))
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let offline = ShoppingModel(store: store, api: offlineAPI, defaults: defaults, bridgeToken: "test-device",
+                                    listQueueURL: queueURL)
+        await offline.reload()
+        let open = try XCTUnwrap(offline.active.first)
+        await offline.toggle(open)
+        let pending = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: queueURL)) as? [String: Any])
+        let firstSnapshot = try XCTUnwrap(pending["snapshot"] as? [String: Any])
+        let firstActions = try XCTUnwrap(firstSnapshot["actions"] as? [[String: Any]])
+        XCTAssertNotNil(firstActions.first?["purchasedAt"])
+
+        let restarted = ShoppingModel(store: store, api: offlineAPI, defaults: defaults, bridgeToken: "test-device",
+                                      listQueueURL: queueURL)
+        await restarted.reload()
+        let nowBought = try XCTUnwrap(restarted.bought.first { $0.id == open.id })
+        await restarted.toggle(nowBought)
+        let latest = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: queueURL)) as? [String: Any])
+        let latestSnapshot = try XCTUnwrap(latest["snapshot"] as? [String: Any])
+        let actions = try XCTUnwrap(latestSnapshot["actions"] as? [[String: Any]])
+        XCTAssertEqual(actions.count, 1)
+        XCTAssertNil(actions.first?["purchasedAt"])
 #else
         throw XCTSkip("Uses a disposable local calendar on an iOS simulator.")
 #endif

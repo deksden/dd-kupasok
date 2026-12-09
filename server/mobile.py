@@ -9,7 +9,8 @@ import time
 from classification import GROUPS, Classifier
 
 PREFIX = "/kupasok/mobile/v1/"
-ROUTES = frozenset(("pairing/issue", "pairing/redeem", "groups", "classify", "classification/settings", "shopping/rules", "logout", "sync"))
+ROUTES = frozenset(("pairing/issue", "pairing/redeem", "groups", "classify", "classification/settings",
+                    "shopping/rules", "logout", "sync", "list"))
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 CODE_LENGTH = 6
 CODE_TTL = 10 * 60
@@ -127,6 +128,8 @@ class Mobile:
         if path == "groups":
             return 200, {"groups": GROUPS, "revision": self.classifier.revision_for(self.classifier.selected_model())}
         payload = read_body()
+        if path == "list":
+            return 200, self.store.mobile_list(payload, token_hash, now)
         if path == "sync":
             request_id = payload.get("id")
             if request_id is not None and (not isinstance(request_id, str)

@@ -15,6 +15,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zoneinfo import ZoneInfo
 from classification import CATEGORY_IDS
+import list_sync
 from mobile import Mobile, PREFIX as MOBILE_PREFIX
 from shopping_rules import BUILTIN_RULES, ShoppingRules
 
@@ -94,6 +95,7 @@ LOCAL_TIME = ZoneInfo("Europe/Kaliningrad")
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
 MAX_SNAPSHOT_ITEMS = 2000
 MAX_BODY = 2 * 1024 * 1024
+MAX_LIST_BODY = 12 * 1024 * 1024
 MAX_ITEM = 180
 USERINFO_URL = "https://login.yandex.ru/info?format=json"
 TOKEN_FORMAT = re.compile(r"[A-Za-z0-9._~+/-]+={0,2}")
@@ -166,6 +168,7 @@ class Store:
                     initialized_at INTEGER
                 );
             """)
+            list_sync.initialize(db)
 
     @contextmanager
     def db(self):
@@ -385,9 +388,37 @@ class Store:
             db.execute("UPDATE purchase_history SET alice_pending = 0 WHERE id = ? AND purchased_at = ?",
                        (item_id, purchased_at))
 
-    def receive(self, items, applied, now, purchases=None):
+    @staticmethod
+    def clear_before(now):
+        return int(datetime.fromtimestamp(now, LOCAL_TIME).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+
+    @staticmethod
+    def open_list_titles(db):
+        return [row[0] for row in db.execute(
+            "SELECT title FROM reminder_list WHERE removed = 0 AND purchased_at IS NULL ORDER BY created_at, id"
+        )]
+
+    def mobile_list(self, payload, source, now):
+        if payload:
+            update = list_sync.parse_snapshot(payload, now, 2 * MAX_SNAPSHOT_ITEMS, MAX_ITEM)
+            return self.receive([], [], now, list_update=update, source=source)
+        with self.db() as db:
+            cutoff = self.clear_before(now) if self.automatic_clear(db) else 0
+            return {"items": [{"id": key, "title": title, "purchasedAt": bought} for key, title, bought in db.execute(
+                "SELECT id, title, purchased_at FROM reminder_list WHERE removed = 0 "
+                "AND (purchased_at IS NULL OR purchased_at >= ?) ORDER BY created_at, id", (cutoff,)
+            )]}
+
+    def receive(self, items, applied, now, purchases=None, *, list_update=None, source="mac"):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
+            superseded = list_update is None and db.execute("SELECT 1 FROM reminder_clients LIMIT 1").fetchone()
+            if list_update is not None:
+                purchases = list_sync.merge(db, source, list_update)
+                items = self.open_list_titles(db)
+            elif superseded:
+                items = self.open_list_titles(db)
+                purchases = None
             imported = set()
             for item_id in applied:
                 row = db.execute(
@@ -405,12 +436,14 @@ class Store:
                     confirmed = rules.index(imported).keys() & rules.index(items).keys()
                     known = set(json.loads(baseline[0])) | {item for item in items if rules.key(item) in confirmed}
                     db.execute("UPDATE icloud_shopping_snapshot SET titles = ?", (json.dumps(sorted(known)),))
-            db.execute(
-                """INSERT INTO snapshot VALUES (1, ?, ?)
-                   ON CONFLICT(singleton) DO UPDATE SET
-                   items=excluded.items, received_at=excluded.received_at""",
-                (json.dumps(items), now),
-            )
+            if not superseded:
+                db.execute(
+                    """INSERT INTO snapshot VALUES (1, ?, ?)
+                       ON CONFLICT(singleton) DO UPDATE SET
+                       items=excluded.items, received_at=excluded.received_at""",
+                    (json.dumps(items), now),
+                )
+            clear_before = None
             if purchases is not None:
                 opened, completed = purchases
                 db.execute("INSERT OR IGNORE INTO purchase_settings (singleton, auto_clear) VALUES (1, 0)")
@@ -435,8 +468,11 @@ class Store:
                 if initialized_at is None:
                     db.execute("UPDATE purchase_settings SET initialized_at = ? WHERE singleton = 1", (now,))
                 if auto_clear:
-                    midnight = datetime.fromtimestamp(now, LOCAL_TIME).replace(hour=0, minute=0, second=0, microsecond=0)
-                    return int(midnight.timestamp())
+                    clear_before = self.clear_before(now)
+            if list_update is not None:
+                return {"ok": True, "purchasesSaved": True, "clearBefore": clear_before,
+                        "recorded": list_sync.recorded(db, list_update[1])}
+            return clear_before
 
 
 def purchase_snapshot(payload):
@@ -680,7 +716,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def read_json(self):
         length = int(self.headers.get("Content-Length", "0"))
-        if not 0 < length <= MAX_BODY:
+        limit = MAX_LIST_BODY if self.path in {"/kupasok/sync/push", MOBILE_PREFIX + "list"} else MAX_BODY
+        if not 0 < length <= limit:
             raise InvalidRequest("Invalid length")
         body = json.loads(self.rfile.read(length))
         if not isinstance(body, dict):
@@ -737,12 +774,15 @@ class Handler(BaseHTTPRequestHandler):
                     or not all(isinstance(key, str) and re.fullmatch(r"[a-f0-9-]{36}", key) for key in applied)):
                 raise InvalidRequest("Invalid snapshot")
             purchases = purchase_snapshot(payload["purchases"]) if "purchases" in payload else None
-            clear_before = self.server.store.receive(items, applied, int(time.time()), purchases)
+            now = int(time.time())
+            update = (list_sync.parse_snapshot(payload["reminders"], now, 2 * MAX_SNAPSHOT_ITEMS, MAX_ITEM)
+                      if "reminders" in payload else None)
+            result = self.server.store.receive(items, applied, now, purchases, list_update=update)
             if payload.get("snapshotComplete") is not False:
                 self.server.manual_sync.snapshot_received(self.server.alice_enabled)
-            response = {"ok": True}
-            if purchases is not None:
-                response.update(purchasesSaved=True, clearBefore=clear_before)
+            response = result if update is not None else {"ok": True}
+            if update is None and purchases is not None:
+                response.update(purchasesSaved=True, clearBefore=result)
             if payload.get("includeSyncStatus") is True:
                 response["syncStatus"] = self.server.store.sync_status(self.server.alice_enabled)
             return 200, response

@@ -14,7 +14,7 @@ test -f "$app/kupasok.py" && test -f "$unit" && test -f "$fragment" && test -f "
 backup=$(mktemp -d "/var/backups/$service.XXXXXXXX")
 chmod 700 "$backup"
 sqlite3 "$database" ".backup '$backup/kupasok.sqlite3'"
-files=("$app/kupasok.py" "$app/mobile.py" "$app/classification.py" "$app/alice_import.py" "$app/shopping_rules.py" "$unit" "$fragment" "$settings")
+files=("$app/kupasok.py" "$app/mobile.py" "$app/classification.py" "$app/alice_import.py" "$app/shopping_rules.py" "$app/list_sync.py" "$unit" "$fragment" "$settings")
 for file in "${files[@]}"; do
   if [[ -f "$file" ]]; then cp -p "$file" "$backup/$(basename "$file")"; fi
 done
@@ -40,7 +40,7 @@ rollback() {
 }
 trap rollback EXIT
 
-install -m 644 "$source_dir/"{kupasok,mobile,classification,alice_import,shopping_rules}.py "$app/"
+install -m 644 "$source_dir/"{kupasok,mobile,classification,alice_import,shopping_rules,list_sync}.py "$app/"
 install -m 644 "$source_dir/$service.service" "$unit"
 install -m 644 "$source_dir/$service.Caddyfile" "$fragment"
 if [[ -f "$source_dir/openrouter" ]]; then install -m 600 "$source_dir/openrouter" "$settings"; fi

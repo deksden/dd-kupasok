@@ -83,6 +83,10 @@ struct MobileAPI: Sendable {
         try await transport.post(prefix + "classify", token: token, body: JSONEncoder().encode(Titles(titles: titles)))
     }
 
+    func uploadList(_ list: ReminderListSnapshot, token: String) async throws -> ReminderListAcknowledgment {
+        try await transport.post(prefix + "list", token: token, body: JSONEncoder().encode(list))
+    }
+
     func synchronize(token: String) async throws -> SyncResult {
         let path = prefix + "sync"
         let clock = ContinuousClock()
