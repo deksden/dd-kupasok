@@ -15,8 +15,9 @@ from starlette.responses import JSONResponse
 import uvicorn
 
 from agent_oauth import AgentOAuth, SCOPE
+from agent_web import AgentWeb
 from agent_tools import MAX_BATCH, MAX_OFFSET, MAX_PAGE_SIZE, REQUEST_ID
-from kupasok import MAX_ITEM
+from kupasok import MAX_ITEM, valid_token
 
 
 MCP_PATH = "/kupasok/mcp"
@@ -46,10 +47,13 @@ def create_app(token, public_host, backend_url="http://127.0.0.1:8795/kupasok/ag
     )
     headers = {"Authorization": f"Bearer {token}"}
 
+    async def request_backend(operation, arguments):
+        async with httpx.AsyncClient(timeout=3, trust_env=False) as client:
+            return await client.post(f"{backend_url}/{operation}", json=arguments, headers=headers)
+
     async def call(tool, **arguments):
         try:
-            async with httpx.AsyncClient(timeout=3, trust_env=False) as client:
-                response = await client.post(f"{backend_url}/{tool}", json=arguments, headers=headers)
+            response = await request_backend(tool, arguments)
         except httpx.HTTPError:
             raise ValueError("Kupasok is temporarily unavailable") from None
         if response.status_code in {400, 404, 409}:
@@ -88,7 +92,17 @@ def create_app(token, public_host, backend_url="http://127.0.0.1:8795/kupasok/ag
 
     app = server.streamable_http_app()
     if oauth:
-        app.router.routes.extend(oauth.routes())
+        async def verify_owner(credential):
+            if not valid_token(credential):
+                return None
+            response = await request_backend("owner", {"token": credential})
+            if response.status_code == 401:
+                return None
+            response.raise_for_status()
+            return response.json()["name"]
+
+        web = AgentWeb(oauth, verify_owner)
+        app.router.routes.extend(oauth.routes(web.consent) + web.routes())
     expected = token.encode("ascii")
 
     async def authenticated_app(scope, receive, send):
@@ -99,8 +113,11 @@ def create_app(token, public_host, backend_url="http://127.0.0.1:8795/kupasok/ag
             if not authorized and oauth and scheme.lower() == b"bearer" and presented.isascii():
                 authorized = await oauth.load_access_token(presented.decode("ascii")) is not None
             if not authorized:
+                challenge = oauth.challenge if oauth else "Bearer"
+                if presented and oauth:
+                    challenge += ', error="invalid_token"'
                 response = JSONResponse({"error": "unauthorized"}, status_code=401,
-                                        headers={"WWW-Authenticate": oauth.challenge if oauth else "Bearer"})
+                                        headers={"WWW-Authenticate": challenge, "Cache-Control": "no-store"})
                 await response(scope, receive, send)
                 return
         await app(scope, receive, send)

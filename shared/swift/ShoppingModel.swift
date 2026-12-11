@@ -88,6 +88,8 @@ final class ShoppingModel {
         }
     }
 
+    var agentsWebsite: URL { api.transport.server.appending(path: "kupasok/agents") }
+
     var active: [ShoppingReminder] {
         reminders.filter { !$0.completed }.sorted {
             (addedDate($0), $0.id) < (addedDate($1), $1.id)

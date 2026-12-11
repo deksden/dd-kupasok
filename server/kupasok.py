@@ -745,8 +745,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/kupasok/agent/"):
             if not token or not self.server.agent_token or not hmac.compare_digest(token, self.server.agent_token):
                 return 401, {"error": "unauthorized"}
-            return agent_tools.route(self.server.store, self.path.removeprefix("/kupasok/agent/"), self.read_json(),
-                                     int(time.time()), max_title=MAX_ITEM, fresh_for=FRESH_FOR)
+            operation = self.path.removeprefix("/kupasok/agent/")
+            body = self.read_json()
+            if operation == "owner":
+                credential = body.get("token")
+                if not valid_token(credential) or not hmac.compare_digest(credential, self.server.bridge_token):
+                    return 401, {"error": "unauthorized"}
+                return 200, {"name": self.server.owner or "Владелец Купаска"}
+            return agent_tools.route(self.server.store, operation, body, int(time.time()),
+                                     max_title=MAX_ITEM, fresh_for=FRESH_FOR)
         if self.path.startswith(MOBILE_PREFIX):
             return self.server.mobile.route(
                 self.path.removeprefix(MOBILE_PREFIX), token, self.server.bridge_token, self.read_json

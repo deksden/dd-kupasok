@@ -1,9 +1,11 @@
+import SafariServices
 import SwiftUI
 
 struct ConnectionView: View {
     let model: ShoppingModel
     @Environment(\.dismiss) private var dismiss
     @State private var code = ""
+    @State private var showingAgents = false
 
     var body: some View {
         NavigationStack {
@@ -34,9 +36,13 @@ struct ConnectionView: View {
                     }
                 }
                 if let problem = model.serverProblem { Text(problem).foregroundStyle(.secondary) }
+                Section("Агенты") {
+                    Button("Управлять агентами") { showingAgents = true }
+                }
             }
-            .navigationTitle("Сервер Купаска")
+            .navigationTitle("Настройки Купаска")
             .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showingAgents) { AgentsBrowser(url: model.agentsWebsite) }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Готово") { dismiss() } }
             }
@@ -51,4 +57,14 @@ struct ConnectionView: View {
     private var normalizedCode: String {
         code.uppercased().filter { !$0.isWhitespace && $0 != "-" }
     }
+}
+
+private struct AgentsBrowser: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> SFSafariViewController {
+        SFSafariViewController(url: url)
+    }
+
+    func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
 }

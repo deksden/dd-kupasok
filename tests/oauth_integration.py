@@ -1,4 +1,4 @@
-"""Test the private ChatGPT link without using the production list or ChatGPT account."""
+"""Exercise owner sign-in and OAuth with an isolated Kupasok and SQLite databases."""
 
 import asyncio
 from base64 import urlsafe_b64encode
@@ -6,21 +6,37 @@ from hashlib import sha256
 from pathlib import Path
 from secrets import token_urlsafe
 from tempfile import TemporaryDirectory
+import threading
+from time import time
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
 from mcp.shared.auth import OAuthClientInformationFull
+from starlette.testclient import TestClient
 
 from agent_mcp import MCP_PATH, create_app
-from agent_oauth import AgentOAuth, CLIENT_ID, METADATA_PATH, PREFIX, REDIRECT_URI, SCOPE
+from agent_oauth import AgentOAuth, CLIENT_ID, METADATA_PATH, OWNER, PREFIX, REDIRECT_URI, SCOPE
+from agent_web import PATH
+from kupasok import make_server
 
 
-async def run(directory):
+BRIDGE = "fixture-bridge-" * 4
+AGENT = "fixture-agent-" * 4
+NAME = "Владелец тестового списка"
+
+
+async def run(directory, core_url):
     host = "kupasok.example.org"
     origin = "https://" + host
     resource = origin + MCP_PATH
     database = Path(directory) / "oauth.sqlite3"
     oauth = AgentOAuth(database, origin, MCP_PATH)
+    now = int(time())
+    legacy = token_urlsafe(32)
+    legacy_data = {"client_id": CLIENT_ID, "resource": resource, "subject": OWNER, "scopes": [SCOPE],
+                   "expires_at": now + 3600}
+    with oauth.db() as db:
+        oauth.save(db, legacy, "refresh", "a" * 64, legacy_data, now + 3600)
 
     async def fixture_client(self, client_id):
         if client_id == CLIENT_ID:
@@ -29,23 +45,38 @@ async def run(directory):
                                               grant_types=["authorization_code", "refresh_token"])
 
     AgentOAuth.get_client = fixture_client
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(
-        "fixture-agent-" * 4, host, oauth_database=database,
-    )), base_url=origin) as client:
-        headers = {"Content-Type": "application/json"}
-        blocked = await client.post(MCP_PATH, json={}, headers=headers)
+    app = create_app(AGENT, host, backend_url=core_url + "/agent", oauth_database=database)
+    headers = {"Origin": origin}
+    bridge = {"Authorization": f"Bearer {BRIDGE}"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=origin) as client:
+        blocked = await client.post(MCP_PATH, json={})
         assert blocked.status_code == 401
-        assert oauth.resource_metadata_path in blocked.headers["www-authenticate"]
-        metadata = (await client.get(oauth.resource_metadata_path)).json()
+        assert str(oauth.resource_metadata_url) in blocked.headers["www-authenticate"]
+        metadata = (await client.get(str(oauth.resource_metadata_url))).json()
         assert metadata["resource"] == resource and metadata["authorization_servers"] == [oauth.issuer]
         issuer = (await client.get(METADATA_PATH)).json()
         assert issuer["issuer"] == oauth.issuer and issuer["code_challenge_methods_supported"] == ["S256"]
+
+        assert "Вход владельца" in (await client.get(PATH)).text
+        assert (await client.post(PATH + "/api/list", json={})).status_code == 401
+        assert (await client.post(PATH + "/api/code", headers={"Authorization": f"Bearer {AGENT}"})).status_code == 401
+        async with httpx.AsyncClient() as phone:
+            pairing = (await phone.post(core_url + "/mobile/v1/pairing/issue", headers=bridge, json={})).json()["code"]
+            device = (await phone.post(core_url + "/mobile/v1/pairing/redeem", json={"code": pairing})).json()["token"]
+        assert (await client.post(PATH + "/api/code", headers={"Authorization": f"Bearer {device}"})).status_code == 401
+
+        initial = (await client.post(PATH + "/api/list", headers=bridge, json={})).json()["connections"]
+        assert len(initial) == 1 and initial[0]["connectedAt"] is None
+        assert await oauth.load_refresh_token(None, legacy)
+        issued = (await client.post(PATH + "/api/code", headers=bridge, json={})).json()
+        assert issued["expiresIn"] == 300
 
         verifier = token_urlsafe(32)
         challenge = urlsafe_b64encode(sha256(verifier.encode()).digest()).decode().rstrip("=")
         params = {"client_id": CLIENT_ID, "response_type": "code", "redirect_uri": REDIRECT_URI,
                   "resource": resource, "scope": SCOPE, "state": token_urlsafe(16),
                   "code_challenge": challenge, "code_challenge_method": "S256"}
+        assert (await client.get(PREFIX + "/authorize", params=dict(params, code_challenge_method="plain"))).status_code == 400
         auth = await client.get(PREFIX + "/authorize", params=dict(params, redirect_uri="https://example.net"))
         assert auth.status_code == 400
         auth = await client.get(PREFIX + "/authorize", params=dict(params, scope="other"))
@@ -54,38 +85,53 @@ async def run(directory):
         auth = await client.get(PREFIX + "/authorize", params=params)
         consent_url = auth.headers["location"]
         request, = parse_qs(urlsplit(consent_url).query)["request"]
-        assert (await client.get(consent_url)).status_code == 200
-        assert (await client.post(consent_url, headers={"Origin": origin})).status_code == 200
-        assert oauth.approve(request)
-        assert (await client.post(consent_url, headers={"Origin": "https://example.net"})).status_code == 403
-        callback = await client.post(consent_url, headers={"Origin": origin})
+        assert "Вход владельца" in (await client.get(consent_url)).text
+        action = {"action": "allow"}
+        assert (await client.post(consent_url, headers=headers, data=action)).status_code == 403
+        login = {"code": issued["code"], "request": request}
+        assert (await client.post(PATH + "/login", headers={"Origin": "https://example.net"}, data=login)).status_code == 403
+        logged_in = await client.post(PATH + "/login", headers=headers, data=login)
+        assert logged_in.status_code == 303 and logged_in.headers["location"] == PREFIX + "/consent?request=" + request
+        assert "HttpOnly" in logged_in.headers["set-cookie"] and "Secure" in logged_in.headers["set-cookie"]
+        assert (await client.post(PATH + "/login", headers=headers, data=login)).status_code == 401
+        assert "Разрешить доступ" in (await client.get(consent_url)).text
+        assert (await client.post(consent_url, headers={"Origin": "https://example.net"}, data=action)).status_code == 403
+        callback = await client.post(consent_url, headers=headers, data=action)
         assert callback.status_code == 303
         data = parse_qs(urlsplit(callback.headers["location"]).query)
         assert data["iss"] == [oauth.issuer] and data["state"] == [params["state"]]
-        assert (await client.post(consent_url, headers={"Origin": origin})).status_code == 410
+        assert (await client.post(consent_url, headers=headers, data=action)).status_code == 410
+
         code, = data["code"]
         form = {"client_id": CLIENT_ID, "grant_type": "authorization_code", "redirect_uri": REDIRECT_URI,
                 "code": code, "code_verifier": verifier, "resource": resource}
         endpoint = PREFIX + "/token"
         assert (await client.post(endpoint, data=dict(form, resource=origin))).json()["error"] == "invalid_target"
         assert (await client.post(endpoint, data=dict(form, code_verifier=token_urlsafe(32)))).json()["error"] == "invalid_grant"
-        response, retry = await asyncio.gather(client.post(endpoint, data=form), client.post(endpoint, data=form))
-        assert sorted([response.status_code, retry.status_code]) == [200, 400]
-        credentials = response.json() if response.status_code == 200 else retry.json()
+        first, second = await asyncio.gather(client.post(endpoint, data=form), client.post(endpoint, data=form))
+        assert sorted([first.status_code, second.status_code]) == [200, 400]
+        credentials = first.json() if first.status_code == 200 else second.json()
         assert credentials["token_type"].lower() == "bearer"
-
-        async def initialize(token):
-            return await client.post(MCP_PATH, headers={"Authorization": "Bearer " + token,
-                                                        "Accept": "application/json, text/event-stream"}, json={
-                "jsonrpc": "2.0", "id": 1, "method": "initialize",
-                "params": {"protocolVersion": "2025-11-25", "capabilities": {},
-                           "clientInfo": {"name": "test", "version": "1"}},
-            })
-
-        # A TokenHandler exchange must authorize only the access token.
         assert await oauth.load_access_token(credentials["access_token"])
         assert not await oauth.load_access_token(credentials["refresh_token"])
-        assert (await initialize(credentials["refresh_token"])).status_code == 401
+        current = (await client.post(PATH + "/api/list", headers=bridge, json={})).json()["connections"]
+        assert len(current) == 2 and current[0]["authorizedBy"] == NAME
+        assert current[0]["connectedAt"] >= now
+        assert NAME in (await client.get(PATH)).text
+        with TestClient(app, base_url=origin) as mcp:
+            mcp_headers = {"Authorization": "Bearer " + credentials["access_token"],
+                           "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-11-25"}
+            def tool_request(method, args):
+                return mcp.post(MCP_PATH, headers=mcp_headers, json={
+                    "jsonrpc": "2.0", "id": 1, "method": method, "params": args,
+                }).raise_for_status().json()["result"]
+
+            tool_request("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
+                                        "clientInfo": {"name": "test", "version": "1"}})
+            tools = tool_request("tools/list", {})["tools"]
+            assert all(tool["_meta"]["securitySchemes"][0]["scopes"] == [SCOPE] for tool in tools)
+            result = tool_request("tools/call", {"name": "list_items", "arguments": {}})["structuredContent"]
+            assert result["list"] == "Купить" and result["total"] == 0
 
         refresh = {"client_id": CLIENT_ID, "grant_type": "refresh_token", "resource": resource,
                    "refresh_token": credentials["refresh_token"]}
@@ -93,12 +139,32 @@ async def run(directory):
         assert await oauth.load_access_token(replacement["access_token"])
         assert not await oauth.load_access_token(credentials["access_token"])
         assert (await client.post(endpoint, data=refresh)).json()["error"] == "invalid_grant"
-        revocation = {"client_id": CLIENT_ID, "token": replacement["refresh_token"]}
-        assert (await client.post(PREFIX + "/revoke", data=revocation)).status_code == 200
+        assert (await client.post(PATH + "/api/list", headers=bridge, json={})).json()["connections"] == current
+
+        grant = {"id": current[0]["id"]}
+        assert (await client.post(PATH + "/disconnect", data=grant)).status_code == 403
+        assert (await client.post(PATH + "/disconnect", headers=headers, data=grant)).status_code == 303
         assert not await oauth.load_access_token(replacement["access_token"])
+        denied = await client.post(MCP_PATH, json={}, headers={"Authorization": "Bearer " + replacement["access_token"]})
+        assert denied.status_code == 401 and 'error="invalid_token"' in denied.headers["www-authenticate"]
+        assert not await oauth.load_refresh_token(None, replacement["refresh_token"])
+        result = (await client.post(PATH + "/api/disconnect", headers=bridge, json={"id": initial[0]["id"]})).json()
+        assert result["connections"] == []
+        assert not await oauth.load_refresh_token(None, legacy)
+        assert (await client.post(PATH + "/logout", headers=headers)).status_code == 303
+        assert "Вход владельца" in (await client.get(PATH)).text
 
 
 if __name__ == "__main__":
-    with TemporaryDirectory() as directory:
-        asyncio.run(run(directory))
-    print("Kupasok OAuth integration passed")
+    with TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        with make_server(("127.0.0.1", 0), directory / "kupasok.sqlite3", BRIDGE,
+                         owner=NAME, agent_token=AGENT) as core:
+            worker = threading.Thread(target=core.serve_forever, daemon=True)
+            worker.start()
+            try:
+                asyncio.run(run(directory, f"http://127.0.0.1:{core.server_port}/kupasok"))
+            finally:
+                core.shutdown()
+                worker.join()
+    print("Kupasok agent sign-in and OAuth integration passed")

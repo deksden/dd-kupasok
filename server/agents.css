@@ -1,0 +1,38 @@
+:root {
+    color-scheme: light;
+    --ink: #18382e;
+    --muted: #4d6359;
+    --paper: #fbfcf7;
+    --edge: #cddbd0;
+    --green: #1b6250;
+    --red: #962c2c;
+    font: 17px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    color: var(--ink);
+    background: var(--paper);
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+header { background: var(--ink); padding: 15px max(20px, calc((100% - 660px) / 2)); }
+header a { color: white; text-decoration: none; font-weight: 650; }
+main { max-width: 700px; margin: 36px auto 64px; padding: 0 20px; }
+h1 { font-size: clamp(2.3rem, 6vw, 3.3rem); line-height: 1.1; letter-spacing: -.04em; margin: 0 0 28px; }
+h2 { font-size: 1.3rem; line-height: 1.25; margin: 0 0 8px; }
+p { margin: 0 0 14px; color: var(--muted); }
+section { padding: 23px 0; border-top: 1px solid var(--edge); }
+a { color: var(--green); }
+label { display: block; font-weight: 600; margin-bottom: 5px; }
+input, button, .button { font: inherit; }
+input { width: 100%; max-width: 100%; background: white; color: var(--ink); border: 1px solid var(--edge); padding: 9px 12px; border-radius: 7px; }
+#code { max-width: 15ch; letter-spacing: .04em; }
+#endpoint { margin-bottom: 12px; }
+button, .button { display: inline-block; min-height: 44px; padding: 9px 15px; border: 1px solid transparent; border-radius: 7px; cursor: pointer; text-decoration: none; background: var(--green); color: white; }
+.secondary, .disconnect { background: transparent; border-color: var(--edge); color: var(--ink); }
+.disconnect { color: var(--red); }
+:focus-visible { outline: 3px solid #9d5b22; outline-offset: 2px; }
+.form-row { display: flex; flex-wrap: wrap; gap: 10px; }
+ul { padding: 0; margin: 14px 0 0; list-style: none; }
+li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; border-top: 1px solid var(--edge); padding: 12px 0; }
+li p { margin: 0; font-size: .92rem; }
+.section-heading { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 12px; }
+.notice { border-left: 3px solid var(--green); padding: 4px 0 4px 12px; color: var(--ink); }
+.account { font-weight: 600; }

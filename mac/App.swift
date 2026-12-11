@@ -149,6 +149,12 @@ final class SyncModel: ObservableObject {
         return .ready("Сверено \(syncDate(compared))", help: details)
     }
 
+    func agentAccess() throws -> AgentSettingsAPI {
+        let bridge = try self.bridge ?? Bridge(configURL: configURL)
+        self.bridge = bridge
+        return bridge.agentAccess
+    }
+
     func issuePairingCode() async throws -> KupasokAPI.PairingCode {
         let bridge = try self.bridge ?? Bridge(configURL: configURL)
         self.bridge = bridge

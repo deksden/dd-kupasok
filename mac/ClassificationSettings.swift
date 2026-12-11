@@ -21,6 +21,7 @@ struct ClassificationSettingsView: View {
     @State private var busy = false
     @State private var error: String?
     @State private var showingRules = false
+    @State private var showingAgents = false
     @State private var autoClear: Bool?
     @State private var savingAutoClear = false
     @State private var autoClearError: String?
@@ -28,6 +29,7 @@ struct ClassificationSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             LoginSettingsView()
+            Button("Агенты…") { showingAgents = true }
             Toggle("Очищать купленные на следующий день", isOn: Binding(
                 get: { autoClear ?? false },
                 set: { enabled in Task { await loadAutoClear(save: enabled) } }
@@ -63,6 +65,7 @@ struct ClassificationSettingsView: View {
         .task { await load() }
         .task { await loadAutoClear() }
         .sheet(isPresented: $showingRules) { ShoppingRulesView(sync: sync) }
+        .sheet(isPresented: $showingAgents) { AgentSettingsView(sync: sync) }
     }
 
     private func settingsForm(_ settings: ClassificationSettings) -> some View {

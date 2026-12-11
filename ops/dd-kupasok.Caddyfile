@@ -58,7 +58,7 @@ handle @kupasok {
     }
   }
 }
-@kupasokMcp path /kupasok/mcp /kupasok/oauth/* /.well-known/oauth-protected-resource/kupasok/mcp /.well-known/oauth-authorization-server/kupasok/oauth
+@kupasokMcp path /kupasok/mcp /kupasok/agents /kupasok/agents/* /kupasok/oauth/* /.well-known/oauth-protected-resource/kupasok/mcp /.well-known/oauth-authorization-server/kupasok/oauth
 handle @kupasokMcp {
   request_body {
     max_size 64KiB

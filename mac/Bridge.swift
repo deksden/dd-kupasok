@@ -160,6 +160,8 @@ final class Bridge {
         }
     }
 
+    var agentAccess: AgentSettingsAPI { AgentSettingsAPI(transport: api, token: config.token) }
+
     func issuePairingCode() async throws -> KupasokAPI.PairingCode {
         try await api.issuePairingCode(bridgeToken: config.token)
     }
