@@ -12,14 +12,23 @@ struct AgentSettingsAPI: Sendable {
 
     private struct Connections: Decodable { let connections: [Connection] }
     private struct Selection: Encodable { let id: String }
+    private struct WebsiteLogin: Decodable { let ticket: String }
 
     let transport: KupasokAPI
     let token: String
-    var website: URL { transport.server.appending(path: "kupasok/agents") }
 
     func connections() async throws -> [Connection] {
         let result: Connections = try await transport.post("kupasok/agents/api/list", token: token)
         return result.connections
+    }
+
+    func websiteLoginURL() async throws -> URL {
+        let login: WebsiteLogin = try await transport.post("kupasok/agents/api/open", token: token)
+        let endpoint = transport.server.appending(path: "kupasok/agents/open")
+        var address = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)
+        address?.fragment = login.ticket
+        guard let url = address?.url else { throw URLError(.badURL) }
+        return url
     }
 
     func code() async throws -> KupasokAPI.PairingCode {
@@ -93,7 +102,7 @@ struct AgentSettingsView: View {
     private var accessToWebsite: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Подключение на сайте").font(.headline)
-            Text("Код нужен для входа владельца на сайт Купаска.")
+            Text("Для входа в другом браузере можно получить код.")
                 .foregroundStyle(.secondary)
             if let loginCode, let loginDeadline, loginDeadline > Date() {
                 HStack {
@@ -107,11 +116,10 @@ struct AgentSettingsView: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
             HStack {
+                Button("Открыть сайт") { Task { await signInOnWebsite() } }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busy)
                 Button("Получить код") { Task { await issueCode() } }.disabled(busy)
-                Button("Открыть сайт") {
-                    do { openURL(try sync.agentAccess().website) }
-                    catch { problem = "Не удалось открыть сайт Купаска." }
-                }
             }
         }
     }
@@ -142,6 +150,15 @@ struct AgentSettingsView: View {
         problem = nil
         do { connections = try await sync.agentAccess().connections() }
         catch { problem = "Не удалось загрузить подключения." }
+    }
+
+    private func signInOnWebsite() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        problem = nil
+        do { openURL(try await sync.agentAccess().websiteLoginURL()) }
+        catch { problem = "Не удалось войти на сайт Купаска. Попробуйте ещё раз." }
     }
 
     private func issueCode() async {

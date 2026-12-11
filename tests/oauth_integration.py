@@ -1,7 +1,7 @@
 """Exercise owner sign-in and OAuth with an isolated Kupasok and SQLite databases."""
 
 import asyncio
-from base64 import urlsafe_b64encode
+from base64 import b64encode, urlsafe_b64encode
 from hashlib import sha256
 from pathlib import Path
 from secrets import token_urlsafe
@@ -15,8 +15,8 @@ from mcp.shared.auth import OAuthClientInformationFull
 from starlette.testclient import TestClient
 
 from agent_mcp import MCP_PATH, create_app
-from agent_oauth import AgentOAuth, CLIENT_ID, METADATA_PATH, OWNER, PREFIX, REDIRECT_URI, SCOPE
-from agent_web import PATH
+from agent_oauth import AgentOAuth, CLIENT_ID, METADATA_PATH, OWNER, PREFIX, REDIRECT_URI, SCOPE, key
+from agent_web import PATH, TICKET_SECONDS
 from kupasok import make_server
 
 
@@ -59,11 +59,13 @@ async def run(directory, core_url):
 
         assert "Вход владельца" in (await client.get(PATH)).text
         assert (await client.post(PATH + "/api/list", json={})).status_code == 401
+        assert (await client.post(PATH + "/api/open", json={})).status_code == 401
         assert (await client.post(PATH + "/api/code", headers={"Authorization": f"Bearer {AGENT}"})).status_code == 401
         async with httpx.AsyncClient() as phone:
             pairing = (await phone.post(core_url + "/mobile/v1/pairing/issue", headers=bridge, json={})).json()["code"]
             device = (await phone.post(core_url + "/mobile/v1/pairing/redeem", json={"code": pairing})).json()["token"]
         assert (await client.post(PATH + "/api/code", headers={"Authorization": f"Bearer {device}"})).status_code == 401
+        assert (await client.post(PATH + "/api/open", headers={"Authorization": f"Bearer {device}"})).status_code == 401
 
         initial = (await client.post(PATH + "/api/list", headers=bridge, json={})).json()["connections"]
         assert len(initial) == 1 and initial[0]["connectedAt"] is None
@@ -88,6 +90,32 @@ async def run(directory, core_url):
         assert "Вход владельца" in (await client.get(consent_url)).text
         action = {"action": "allow"}
         assert (await client.post(consent_url, headers=headers, data=action)).status_code == 403
+        handoff = await client.get(PATH + "/open")
+        script = handoff.text.split("<script>", 1)[1].split("</script>", 1)[0]
+        script_hash = b64encode(sha256(script.encode()).digest()).decode()
+        assert f"script-src 'sha256-{script_hash}'" in handoff.headers["content-security-policy"]
+        assert "set-cookie" not in handoff.headers
+        response = await client.post(PATH + "/api/open", headers=bridge, json={})
+        assert response.headers["cache-control"] == "no-store"
+        ticket = response.raise_for_status().json()["ticket"]
+        with oauth.db() as db:
+            expiry, = db.execute("SELECT expires_at FROM oauth WHERE digest=?", (key(ticket),)).fetchone()
+        assert expiry <= time() + TICKET_SECONDS
+        assert (await client.post(PATH + "/login", headers={"Origin": "https://example.net"},
+                                  data={"ticket": ticket})).status_code == 403
+        handoff_login = await client.post(PATH + "/login", headers=headers, data={"ticket": ticket})
+        assert handoff_login.status_code == 303 and handoff_login.headers["location"] == PATH
+        assert "HttpOnly" in handoff_login.headers["set-cookie"] and "Secure" in handoff_login.headers["set-cookie"]
+        assert "Разрешить доступ" in (await client.get(consent_url)).text
+        assert (await client.post(PATH + "/api/list", headers=bridge, json={})).json()["connections"] == initial
+        assert (await client.post(PATH + "/login", headers=headers, data={"ticket": ticket})).status_code == 401
+        assert (await client.post(PATH + "/logout", headers=headers)).status_code == 303
+
+        expired = (await client.post(PATH + "/api/open", headers=bridge, json={})).json()["ticket"]
+        with oauth.db() as db:
+            db.execute("UPDATE oauth SET expires_at=? WHERE digest=?", (int(time()) - 1, key(expired)))
+        assert (await client.post(PATH + "/login", headers=headers, data={"ticket": expired})).status_code == 401
+
         login = {"code": issued["code"], "request": request}
         assert (await client.post(PATH + "/login", headers={"Origin": "https://example.net"}, data=login)).status_code == 403
         logged_in = await client.post(PATH + "/login", headers=headers, data=login)

@@ -1,6 +1,8 @@
 """Browser consent and owner controls for Kupasok's agent connections."""
 
+from base64 import b64encode
 from datetime import datetime
+from hashlib import sha256
 from html import escape
 import json
 from pathlib import Path
@@ -21,6 +23,7 @@ PATH = "/kupasok/agents"
 COOKIE = "__Secure-kupasok-agents"
 CODE_LENGTH = 10
 CODE_SECONDS = 300
+TICKET_SECONDS = 60
 SESSION_SECONDS = 8 * 3600
 GRANT_ID = re.compile(r"[0-9a-f]{64}")
 
@@ -33,14 +36,27 @@ HEADERS = {
 }
 
 
-def page(title, body, status=200):
+# The fragment stays in the browser. Submit it once and clear it from the address bar.
+OPEN_SCRIPT = """const ticket = location.hash.slice(1);
+history.replaceState(null, "", location.pathname);
+if (/^[A-Za-z0-9_-]{43}$/.test(ticket)) {
+    document.getElementById("ticket").value = ticket;
+    document.getElementById("browser-login").submit();
+}"""
+OPEN_SCRIPT_HASH = b64encode(sha256(OPEN_SCRIPT.encode()).digest()).decode()
+OPEN_HEADERS = dict(HEADERS, **{
+    "Content-Security-Policy": HEADERS["Content-Security-Policy"] + f"; script-src 'sha256-{OPEN_SCRIPT_HASH}'",
+})
+
+
+def page(title, body, status=200, *, headers=HEADERS):
     heading = escape(title)
     return HTMLResponse(
         '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         f'<title>{heading} · Купасок</title><link rel="stylesheet" href="{PATH}/style.css"></head><body>'
         f'<header><a href="{PATH}">Купасок</a></header><main><h1>{heading}</h1>{body}</main></body></html>',
-        status, headers=HEADERS,
+        status, headers=headers,
     )
 
 
@@ -53,6 +69,7 @@ class AgentWeb:
         return [
             Route(PATH, self.dashboard),
             Route(PATH + "/style.css", self.style),
+            Route(PATH + "/open", self.open_site),
             Route(PATH + "/login", self.login, methods=["POST"]),
             Route(PATH + "/logout", self.logout, methods=["POST"]),
             Route(PATH + "/disconnect", self.disconnect, methods=["POST"]),
@@ -73,7 +90,8 @@ class AgentWeb:
         status = f'<p class="notice" role="alert">{escape(error)}</p>' if error else ""
         return (
             '<section aria-labelledby="sign-in"><h2 id="sign-in">Вход владельца</h2>'
-            '<p>На Mac откройте Купасок → Настройки → Агенты и получите код для сайта.</p>'
+            '<p>Чтобы войти автоматически, в Купаске на Mac выберите Настройки → Агенты → Открыть сайт.</p>'
+            '<p>Для входа в этом браузере получите код в том же разделе.</p>'
             f'{status}<form action="{PATH}/login" method="post">'
             f'<input type="hidden" name="request" value="{escape(consent)}">'
             '<label for="code">Код из Купаска</label>'
@@ -117,28 +135,47 @@ class AgentWeb:
             f'{notice}{connections}</section>' + self.setup()
         ))
 
+    async def open_site(self, request):
+        return page("Вход в Купасок", (
+            f'<form id="browser-login" action="{PATH}/login" method="post">'
+            '<input id="ticket" type="hidden" name="ticket"></form>'
+            '<p>Если вход не завершился, откройте сайт из Купаска ещё раз.</p>'
+            f'<a href="{PATH}">Перейти к входу по коду</a>'
+            f'<script>{OPEN_SCRIPT}</script>'
+        ), headers=OPEN_HEADERS)
+
     async def login(self, request):
         if not self.is_same_origin(request):
             return page("Действие недоступно", '<p>Откройте страницу Купаска и попробуйте снова.</p>', 403)
         form = await request.form()
         consent = form.get("request")
         consent = consent if isinstance(consent, str) and SECRET.fullmatch(consent) else ""
-        supplied = form.get("code")
-        code = re.sub(r"[-\s]", "", supplied).upper() if isinstance(supplied, str) and len(supplied) <= 16 else ""
-        owner = None
+        if "ticket" in form:
+            supplied = form.get("ticket")
+            secret = supplied if isinstance(supplied, str) and SECRET.fullmatch(supplied) else ""
+            kind = "browser_ticket"
+            error = "Срок ссылки истёк. Откройте сайт из Купаска ещё раз."
+        else:
+            supplied = form.get("code")
+            code = re.sub(r"[-\s]", "", supplied).upper() if isinstance(supplied, str) and len(supplied) <= 16 else ""
+            secret = code if re.fullmatch(f"[{CODE_ALPHABET}]{{{CODE_LENGTH}}}", code) else ""
+            kind = "browser_code"
+            error = "Код неверный или истёк. Получите новый код на Mac."
+
+        if not secret:
+            return page("Агенты", self.login_form(consent, error), 401)
+
         session = token_urlsafe(32)
         now = int(time())
-        if re.fullmatch(f"[{CODE_ALPHABET}]{{{CODE_LENGTH}}}", code):
-            with self.oauth.db() as db:
-                row = db.execute("""DELETE FROM oauth WHERE digest=? AND kind='browser_code' AND expires_at>?
-                                    RETURNING payload""", (key(code), now)).fetchone()
-                if row:
-                    owner = json.loads(row[0])
-                    db.execute("DELETE FROM oauth WHERE digest=? AND kind='browser_session'",
-                               (key(request.cookies.get(COOKIE, "")),))
-                    self.oauth.save(db, session, "browser_session", key(session), owner, now + SESSION_SECONDS)
-        if not owner:
-            return page("Агенты", self.login_form(consent, "Код неверный или истёк. Получите новый код на Mac."), 401)
+        with self.oauth.db() as db:
+            row = db.execute("""DELETE FROM oauth WHERE digest=? AND kind=? AND expires_at>?
+                                RETURNING payload""", (key(secret), kind, now)).fetchone()
+            if not row:
+                return page("Агенты", self.login_form(consent, error), 401)
+            owner = json.loads(row[0])
+            db.execute("DELETE FROM oauth WHERE digest=? AND kind='browser_session'",
+                       (key(request.cookies.get(COOKIE, "")),))
+            self.oauth.save(db, session, "browser_session", key(session), owner, now + SESSION_SECONDS)
         target = f"{PREFIX}/consent?request={consent}" if consent else PATH
         response = RedirectResponse(target, 303, headers=HEADERS)
         response.set_cookie(COOKIE, session, max_age=SESSION_SECONDS, path="/kupasok", secure=True,
@@ -192,7 +229,7 @@ class AgentWeb:
 
     async def api(self, request):
         operation = request.path_params["operation"]
-        if operation not in {"list", "code", "disconnect"}:
+        if operation not in {"list", "code", "open", "disconnect"}:
             return JSONResponse({"error": "not_found"}, 404, headers=HEADERS)
         scheme, _, credential = request.headers.get("authorization", "").partition(" ")
         try:
@@ -203,6 +240,13 @@ class AgentWeb:
             return JSONResponse({"error": "unauthorized"}, 401, headers=HEADERS)
         if operation == "list":
             return JSONResponse({"connections": self.oauth.connections()}, headers=HEADERS)
+        if operation == "open":
+            ticket = token_urlsafe(32)
+            now = int(time())
+            with self.oauth.db() as db:
+                db.execute("DELETE FROM oauth WHERE kind='browser_ticket' AND expires_at<=?", (now,))
+                self.oauth.save(db, ticket, "browser_ticket", key(ticket), {"name": owner}, now + TICKET_SECONDS)
+            return JSONResponse({"ticket": ticket}, headers=HEADERS)
         if operation == "code":
             code = "".join(choice(CODE_ALPHABET) for _ in range(CODE_LENGTH))
             now = int(time())
