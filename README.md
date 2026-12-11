@@ -128,6 +128,29 @@ curl --fail-with-body -sS https://kupasok.example.org/kupasok/alice \
   --data '{"request":{"original_utterance":"ping"},"version":"1.0"}'
 ```
 
+## MCP для Codex
+
+У Купаска есть приватный MCP по Streamable HTTP на `https://dd-bloggy.exe.xyz/kupasok/mcp`. Он работает с одним семейным списком «Купить».
+
+| Инструмент | Что делает |
+| --- | --- |
+| `list_items` | Показывает открытые покупки, время последнего снимка с устройства и число команд в очереди. Поддерживает `limit` и `offset`. |
+| `add_items` | Ставит до 20 покупок в очередь. Передайте `titles` и новый UUID в `request_id`. Повтор с тем же UUID и теми же строками возвращает прежнюю заявку без новых записей. |
+| `get_icloud_status` | Возвращает состояние каждого пункта по `request_id`. `queued` означает ожидание Mac. `applied` означает, что Mac нашёл или сохранил покупку в общем списке «Напоминаний» и прислал подтверждение серверу. Доставка на другие устройства зависит от iCloud. |
+
+Для первой установки обнови основную службу, затем добавь в тот же временный каталог `server/requirements-mcp.txt`, `ops/dd-kupasok-mcp.service` и `agent-token` с новым случайным ключом минимум из 32 ASCII-символов. Используй URL-safe ключ и права файла `600`. Запусти `sudo bash ops/install-agent-mcp.sh <каталог>`. Скрипт хранит ключ в `/etc/dd-kupasok/agent-token` и сохраняет его при переустановке. Для другого домена задай `KUPASOK_MCP_PUBLIC_HOST` в `/etc/dd-kupasok/agent-settings`.
+
+Экспортируй ключ в `KUPASOK_MCP_TOKEN` через свой менеджер секретов, затем зарегистрируй MCP:
+
+```bash
+codex mcp add kupasok --url https://dd-bloggy.exe.xyz/kupasok/mcp \
+  --bearer-token-env-var KUPASOK_MCP_TOKEN
+```
+
+Codex читает переменную из окружения при запуске. На Mac с GUI можно настроить локальный `http_headers_helper`, который читает ключ из защищённого файла и возвращает заголовок `Authorization`. [Настройки MCP в Codex](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
+
+Прямое подключение через плагин ChatGPT требует отдельного OAuth для Купаска. [Авторизация плагинов OpenAI](https://developers.openai.com/plugins/build/auth)
+
 ## Тесты
 
 Интеграционные тесты поднимают HTTP-сервер на loopback и создают временную SQLite-базу. Запуск из корня репозитория:
@@ -136,6 +159,14 @@ curl --fail-with-body -sS https://kupasok.example.org/kupasok/alice \
 docker run --rm --name "kupasok-tests-$$" --label app=kupasok-tests --network none \
   -v "$PWD":/app:ro -w /app -e PYTHONPATH=/app/server python:3.12-slim \
   python -B tests/integration.py
+```
+
+Проверка MCP с отдельной временной SQLite-базой:
+
+```bash
+docker run --rm --name "kupasok-mcp-tests-$$" --label app=kupasok-mcp-test \
+  -v "$PWD":/app:ro -w /app -e PYTHONPATH=/app/server python:3.12-slim \
+  sh -ec 'pip install -r server/requirements-mcp.txt && python -B tests/mcp_integration.py'
 ```
 
 ## Репозиторий

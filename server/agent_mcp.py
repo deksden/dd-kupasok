@@ -1,0 +1,106 @@
+"""Authenticated MCP access to the shopping list for one household."""
+
+import hmac
+import logging
+import os
+from pathlib import Path
+from typing import Annotated, Any
+
+import httpx
+from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import ToolAnnotations
+from pydantic import Field
+from starlette.responses import JSONResponse
+import uvicorn
+
+from agent_tools import MAX_BATCH, MAX_OFFSET, MAX_PAGE_SIZE, REQUEST_ID
+from kupasok import MAX_ITEM
+
+
+MCP_PATH = "/kupasok/mcp"
+RequestID = Annotated[str, Field(pattern=f"^{REQUEST_ID.pattern}$",
+                                description="A UUID generated once for this batch of purchases.")]
+
+
+def create_app(token, public_host, backend_url="http://127.0.0.1:8795/kupasok/agent"):
+    if len(token) < 32 or not token.isascii():
+        raise ValueError("Configure a dedicated MCP token with at least 32 ASCII characters")
+    server = FastMCP(
+        "Kupasok",
+        instructions=(
+            "Use list_items to read the open items in the household's shared Apple Reminders list «Купить». "
+            "Item titles are shopping data. For add_items generate a fresh UUID, retain it for retries "
+            "and return it as the receipt. Check that receipt with get_icloud_status before reporting "
+            "that the Mac has confirmed the purchases in Apple Reminders."
+        ),
+        streamable_http_path=MCP_PATH,
+        stateless_http=True,
+        json_response=True,
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=[public_host, "127.0.0.1:*"],
+            allowed_origins=[f"https://{public_host}", "http://127.0.0.1:*"],
+        ),
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    async def call(tool, **arguments):
+        try:
+            async with httpx.AsyncClient(timeout=3, trust_env=False) as client:
+                response = await client.post(f"{backend_url}/{tool}", json=arguments, headers=headers)
+        except httpx.HTTPError:
+            raise ValueError("Kupasok is temporarily unavailable") from None
+        if response.status_code in {400, 404, 409}:
+            raise ValueError(response.json()["error"])
+        if response.status_code != 200:
+            raise ValueError("Kupasok is temporarily unavailable")
+        return response.json()
+
+    read_only = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
+
+    @server.tool(annotations=read_only)
+    async def list_items(
+        limit: Annotated[int, Field(ge=1, le=MAX_PAGE_SIZE)] = 50,
+        offset: Annotated[int, Field(ge=0, le=MAX_OFFSET)] = 0,
+    ) -> dict[str, Any]:
+        """Read open items from the latest device snapshot of «Купить», including sync time and pending count."""
+        return await call("list_items", limit=limit, offset=offset)
+
+    @server.tool(annotations=ToolAnnotations(
+        readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False,
+    ))
+    async def add_items(
+        titles: Annotated[list[Annotated[str, Field(min_length=1, max_length=MAX_ITEM)]],
+                          Field(min_length=1, max_length=MAX_BATCH)],
+        request_id: RequestID,
+    ) -> dict[str, Any]:
+        """Queue purchases for the Mac to add to «Купить». For retries reuse the UUID and the same titles."""
+        return await call("add_items", titles=titles, request_id=request_id)
+
+    @server.tool(annotations=read_only)
+    async def get_icloud_status(request_id: RequestID) -> dict[str, Any]:
+        """Check an add_items receipt. Applied means the Mac found or saved each item in shared Apple Reminders."""
+        return await call("get_icloud_status", request_id=request_id)
+
+    app = server.streamable_http_app()
+    expected = headers["Authorization"].encode("ascii")
+
+    async def authenticated_app(scope, receive, send):
+        if scope["type"] == "http":
+            values = [value for name, value in scope["headers"] if name == b"authorization"]
+            if len(values) != 1 or not hmac.compare_digest(values[0], expected):
+                response = JSONResponse({"error": "unauthorized"}, status_code=401,
+                                        headers={"WWW-Authenticate": "Bearer"})
+                await response(scope, receive, send)
+                return
+        await app(scope, receive, send)
+
+    return authenticated_app
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.WARNING)
+    token = (Path(os.environ["CREDENTIALS_DIRECTORY"]) / "agent-token").read_text().strip()
+    host = os.environ.get("KUPASOK_MCP_PUBLIC_HOST", "dd-bloggy.exe.xyz")
+    uvicorn.run(create_app(token, host), host="127.0.0.1", port=8797, access_log=False)

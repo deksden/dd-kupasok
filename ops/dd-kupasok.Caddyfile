@@ -58,3 +58,15 @@ handle @kupasok {
     }
   }
 }
+@kupasokMcp path /kupasok/mcp
+handle @kupasokMcp {
+  request_body {
+    max_size 64KiB
+  }
+  reverse_proxy 127.0.0.1:8797 {
+    transport http {
+      dial_timeout 500ms
+      response_header_timeout 6s
+    }
+  }
+}

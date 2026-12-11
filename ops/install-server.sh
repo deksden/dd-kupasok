@@ -30,7 +30,7 @@ cleanup() {
       systemctl reload caddy || echo 'Caddy rollback reload failed' >&2
     fi
     systemctl disable --now "$name" >/dev/null 2>&1 || true
-    rm -f "$unit" "$fragment" "$app/"{kupasok,mobile,classification,alice_import,shopping_rules,list_sync}.py "$settings/bridge-token" "$settings/settings" "$settings/openrouter"
+    rm -f "$unit" "$fragment" "$app/"{kupasok,mobile,classification,alice_import,shopping_rules,list_sync,agent_tools}.py "$settings/bridge-token" "$settings/settings" "$settings/openrouter"
     rmdir "$app" "$settings" 2>/dev/null || true
     systemctl daemon-reload
   fi
@@ -53,7 +53,7 @@ cp -p "$stage/candidate" "$stage/deployed"
 mkdir -m 755 "$app"
 modified=1
 mkdir -m 700 "$settings"
-install -m 644 "$source_dir/"{kupasok,mobile,classification,alice_import,shopping_rules,list_sync}.py "$app/"
+install -m 644 "$source_dir/"{kupasok,mobile,classification,alice_import,shopping_rules,list_sync,agent_tools}.py "$app/"
 install -m 600 "$source_dir/bridge-token" "$settings/bridge-token"
 install -m 600 /dev/null "$settings/settings"
 if [[ -f "$source_dir/openrouter" ]]; then install -m 600 "$source_dir/openrouter" "$settings/openrouter"; fi

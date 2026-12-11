@@ -14,6 +14,7 @@ from threading import Condition
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zoneinfo import ZoneInfo
+import agent_tools
 from classification import CATEGORY_IDS
 import list_sync
 from mobile import Mobile, PREFIX as MOBILE_PREFIX
@@ -199,7 +200,7 @@ class Store:
             commands = []
             for item_id, title, key in rows:
                 command = {"id": item_id, "title": title}
-                if key.startswith(ALICE_IMPORT_PREFIX):
+                if key.startswith((ALICE_IMPORT_PREFIX, agent_tools.PREFIX)):
                     command["skipExisting"] = True
                 commands.append(command)
             return commands
@@ -741,6 +742,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def route(self):
         token = bearer(self.headers)
+        if self.path.startswith("/kupasok/agent/"):
+            if not token or not self.server.agent_token or not hmac.compare_digest(token, self.server.agent_token):
+                return 401, {"error": "unauthorized"}
+            return agent_tools.route(self.server.store, self.path.removeprefix("/kupasok/agent/"), self.read_json(),
+                                     int(time.time()), max_title=MAX_ITEM, fresh_for=FRESH_FOR)
         if self.path.startswith(MOBILE_PREFIX):
             return self.server.mobile.route(
                 self.path.removeprefix(MOBILE_PREFIX), token, self.server.bridge_token, self.read_json
@@ -826,13 +832,14 @@ class KupasokServer(ThreadingHTTPServer):
 
 
 def make_server(address, db_path, bridge_token, client_id="", owner="", verifier=yandex_verified,
-                openrouter_key="", mobile_model="perplexity/pplx-decider-v1.3:free"):
+                openrouter_key="", mobile_model="perplexity/pplx-decider-v1.3:free", *, agent_token=""):
     if len(bridge_token) < 32 or (client_id and not owner):
         raise ValueError("Set a bridge token and configure an owner for OAuth")
     store = Store(db_path)
     server = KupasokServer(address, Handler)
     server.store = store
     server.bridge_token = bridge_token
+    server.agent_token = agent_token
     server.client_id = client_id
     server.owner = owner
     server.verify = verifier
@@ -850,11 +857,13 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     credentials = Path(os.environ["CREDENTIALS_DIRECTORY"])
     token = (credentials / "bridge-token").read_text().strip()
+    agent_credential = credentials / "agent-token"
     with make_server(
         ("127.0.0.1", 8795), Path(os.environ["STATE_DIRECTORY"]) / "kupasok.sqlite3",
         token, os.environ.get("KUPASOK_YANDEX_CLIENT_ID", ""), os.environ.get("KUPASOK_OWNER", ""),
         openrouter_key=os.environ.get("OPENROUTER_API_KEY", ""),
         mobile_model=os.environ.get("KUPASOK_MOBILE_MODEL", "perplexity/pplx-decider-v1.3:free"),
+        agent_token=agent_credential.read_text().strip() if agent_credential.is_file() else "",
     ) as server:
         alice_credential = credentials / "alice-shopping"
         server.alice_enabled = alice_credential.is_file()
