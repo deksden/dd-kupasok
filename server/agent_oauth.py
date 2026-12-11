@@ -212,7 +212,8 @@ class AgentOAuth:
 
     async def consent(self, request):
         consent = request.query_params.get("request", "")
-        headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+        # Keep Origin on the form POST and suppress the referrer on the callback to ChatGPT.
+        headers = {"Cache-Control": "no-store", "Referrer-Policy": "same-origin",
                    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; form-action 'self' https://chatgpt.com"}
         if request.method == "POST" and request.headers.get("origin") != self.origin:
             return HTMLResponse("Недопустимый источник запроса.", 403, headers=headers)
