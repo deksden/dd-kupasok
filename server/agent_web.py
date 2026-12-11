@@ -20,6 +20,7 @@ from mobile import CODE_ALPHABET
 
 
 PATH = "/kupasok/agents"
+DELIVERY_PATH = PATH + "/delivery"
 COOKIE = "__Secure-kupasok-agents"
 CODE_LENGTH = 10
 CODE_SECONDS = 300
@@ -86,14 +87,15 @@ class AgentWeb:
     def is_same_origin(self, request):
         return request.headers.get("origin") == self.oauth.origin
 
-    def login_form(self, consent="", error=""):
+    def login_form(self, consent="", error="", *, delivery=False):
         status = f'<p class="notice" role="alert">{escape(error)}</p>' if error else ""
+        destination = '<input type="hidden" name="next" value="delivery">' if delivery else ''
         return (
             '<section aria-labelledby="sign-in"><h2 id="sign-in">Вход владельца</h2>'
             '<p>Чтобы войти автоматически, в Купаске на Mac выберите Настройки → Агенты → Открыть сайт.</p>'
             '<p>Для входа в этом браузере получите код в том же разделе.</p>'
             f'{status}<form action="{PATH}/login" method="post">'
-            f'<input type="hidden" name="request" value="{escape(consent)}">'
+            f'<input type="hidden" name="request" value="{escape(consent)}">{destination}'
             '<label for="code">Код из Купаска</label>'
             '<div class="form-row"><input id="code" name="code" placeholder="ABCDE-FG234" '
             'autocapitalize="characters" spellcheck="false" autocomplete="one-time-code" required maxlength="16">'
@@ -132,7 +134,8 @@ class AgentWeb:
             f'<section aria-labelledby="active"><div class="section-heading"><div>'
             f'<h2 id="active">Подключения</h2><p>Вы вошли как {escape(owner["name"])}</p></div>'
             f'<form action="{PATH}/logout" method="post"><button class="secondary">Выйти</button></form></div>'
-            f'{notice}{connections}</section>' + self.setup()
+            f'{notice}{connections}</section>' + self.setup() +
+            f'<section><a href="{DELIVERY_PATH}">Адреса доставки</a></section>'
         ))
 
     async def open_site(self, request):
@@ -148,6 +151,7 @@ class AgentWeb:
         if not self.is_same_origin(request):
             return page("Действие недоступно", '<p>Откройте страницу Купаска и попробуйте снова.</p>', 403)
         form = await request.form()
+        delivery = form.get("next") == "delivery"
         consent = form.get("request")
         consent = consent if isinstance(consent, str) and SECRET.fullmatch(consent) else ""
         if "ticket" in form:
@@ -163,7 +167,7 @@ class AgentWeb:
             error = "Код неверный или истёк. Получите новый код на Mac."
 
         if not secret:
-            return page("Агенты", self.login_form(consent, error), 401)
+            return page("Вход в Купасок", self.login_form(consent, error, delivery=delivery), 401)
 
         session = token_urlsafe(32)
         now = int(time())
@@ -171,12 +175,14 @@ class AgentWeb:
             row = db.execute("""DELETE FROM oauth WHERE digest=? AND kind=? AND expires_at>?
                                 RETURNING payload""", (key(secret), kind, now)).fetchone()
             if not row:
-                return page("Агенты", self.login_form(consent, error), 401)
+                return page("Вход в Купасок", self.login_form(consent, error, delivery=delivery), 401)
             owner = json.loads(row[0])
             db.execute("DELETE FROM oauth WHERE digest=? AND kind='browser_session'",
                        (key(request.cookies.get(COOKIE, "")),))
             self.oauth.save(db, session, "browser_session", key(session), owner, now + SESSION_SECONDS)
-        target = f"{PREFIX}/consent?request={consent}" if consent else PATH
+        target = DELIVERY_PATH if delivery else PATH
+        if consent:
+            target = f"{PREFIX}/consent?request={consent}"
         response = RedirectResponse(target, 303, headers=HEADERS)
         response.set_cookie(COOKIE, session, max_age=SESSION_SECONDS, path="/kupasok", secure=True,
                             httponly=True, samesite="lax")

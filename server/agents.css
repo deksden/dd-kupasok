@@ -36,3 +36,4 @@ li p { margin: 0; font-size: .92rem; }
 .section-heading { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 12px; }
 .notice { border-left: 3px solid var(--green); padding: 4px 0 4px 12px; color: var(--ink); }
 .account { font-weight: 600; }
+.address-form { display: grid; gap: 12px; max-width: 460px; }

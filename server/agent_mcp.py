@@ -17,6 +17,7 @@ import uvicorn
 from agent_oauth import AgentOAuth, SCOPE
 from agent_web import AgentWeb
 from agent_tools import MAX_BATCH, MAX_OFFSET, MAX_PAGE_SIZE, REQUEST_ID
+from delivery_web import DeliveryWeb
 from kupasok import MAX_ITEM, valid_token
 
 
@@ -102,7 +103,7 @@ def create_app(token, public_host, backend_url="http://127.0.0.1:8795/kupasok/ag
             return response.json()["name"]
 
         web = AgentWeb(oauth, verify_owner)
-        app.router.routes.extend(oauth.routes(web.consent) + web.routes())
+        app.router.routes.extend(oauth.routes(web.consent) + web.routes() + DeliveryWeb(web).routes())
     expected = token.encode("ascii")
 
     async def authenticated_app(scope, receive, send):

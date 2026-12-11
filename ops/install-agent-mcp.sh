@@ -16,7 +16,7 @@ if [[ ! -x "$app/mcp-venv/bin/python" ]]; then
   uv venv --python /usr/bin/python3 "$app/mcp-venv"
 fi
 uv pip install --python "$app/mcp-venv/bin/python" -r "$source_dir/requirements-mcp.txt"
-install -m 644 "$source_dir/"{agent_mcp,agent_oauth,agent_web}.py "$source_dir/agents.css" "$app/"
+install -m 644 "$source_dir/"{agent_mcp,agent_oauth,agent_web,delivery_web}.py "$source_dir/agents.css" "$app/"
 install -m 644 "$source_dir/dd-kupasok-mcp.service" /etc/systemd/system/
 changed=0
 if [[ ! -f "$core_dropin" ]]; then

@@ -16,7 +16,7 @@ from starlette.testclient import TestClient
 
 from agent_mcp import MCP_PATH, create_app
 from agent_oauth import AgentOAuth, CLIENT_ID, METADATA_PATH, OWNER, PREFIX, REDIRECT_URI, SCOPE, key
-from agent_web import PATH, TICKET_SECONDS
+from agent_web import DELIVERY_PATH, PATH, TICKET_SECONDS
 from kupasok import make_server
 
 
@@ -58,6 +58,8 @@ async def run(directory, core_url):
         assert issuer["issuer"] == oauth.issuer and issuer["code_challenge_methods_supported"] == ["S256"]
 
         assert "Вход владельца" in (await client.get(PATH)).text
+        assert (await client.get(DELIVERY_PATH)).status_code == 401
+        assert (await client.post(DELIVERY_PATH, headers=headers, data={"action": "save"})).status_code == 403
         assert (await client.post(PATH + "/api/list", json={})).status_code == 401
         assert (await client.post(PATH + "/api/open", json={})).status_code == 401
         assert (await client.post(PATH + "/api/code", headers={"Authorization": f"Bearer {AGENT}"})).status_code == 401
@@ -110,6 +112,47 @@ async def run(directory, core_url):
         assert (await client.post(PATH + "/api/list", headers=bridge, json={})).json()["connections"] == initial
         assert (await client.post(PATH + "/login", headers=headers, data={"ticket": ticket})).status_code == 401
         assert (await client.post(PATH + "/logout", headers=headers)).status_code == 303
+
+        delivery_code = (await client.post(PATH + "/api/code", headers=bridge, json={})).json()["code"]
+        delivery_login = await client.post(PATH + "/login", headers=headers,
+                                           data={"code": delivery_code, "next": "delivery"})
+        assert delivery_login.status_code == 303 and delivery_login.headers["location"] == DELIVERY_PATH
+        assert "Сохранённых адресов пока нет" in (await client.get(DELIVERY_PATH)).text
+        home = {"action": "save", "label": "Тестовый <дом>", "city": "Тестоград",
+                "street": "улица Первая, 1", "apartment": "2"}
+        office = dict(home, label="Тестовый офис", street="улица Вторая, 3", apartment="4")
+        assert (await client.post(DELIVERY_PATH, data=home)).status_code == 403
+        assert (await client.post(DELIVERY_PATH, headers=headers, data=dict(home, city=""))).status_code == 400
+        assert (await client.post(DELIVERY_PATH, headers=headers, data=home)).status_code == 303
+        assert (await client.post(DELIVERY_PATH, headers=headers, data=home)).status_code == 409
+        assert (await client.post(DELIVERY_PATH, headers=headers, data=office)).status_code == 303
+        owner_page = await client.get(DELIVERY_PATH)
+        assert owner_page.headers["cache-control"] == "no-store"
+        assert "Тестовый &lt;дом&gt;" in owner_page.text and "Тестовый <дом>" not in owner_page.text
+        with oauth.db() as db:
+            first_id, second_id = [row[0] for row in db.execute("SELECT id FROM delivery_addresses ORDER BY rowid")]
+            assert db.execute("SELECT id FROM delivery_addresses WHERE preferred=1").fetchone() == (first_id,)
+            db.execute("INSERT INTO delivery_addresses VALUES (?, ?, ?, ?, ?, '', 1)",
+                       ("b" * 32, "Другой владелец", "Чужой адрес", "Другой город", "Офис"))
+        assert "Чужой адрес" not in (await client.get(DELIVERY_PATH)).text
+        assert (await client.post(DELIVERY_PATH, headers=headers,
+                                  data={"action": "delete", "id": "b" * 32})).status_code == 404
+        assert (await client.post(DELIVERY_PATH, headers=headers,
+                                  data={"action": "default", "id": second_id})).status_code == 303
+        editing = await client.get(DELIVERY_PATH, params={"edit": second_id})
+        assert 'value="Тестовый офис"' in editing.text
+        assert (await client.post(DELIVERY_PATH, headers=headers,
+                                  data=dict(office, id=second_id, apartment="5"))).status_code == 303
+        with oauth.db() as db:
+            assert db.execute("SELECT id, apartment FROM delivery_addresses WHERE owner=? AND preferred=1",
+                              (NAME,)).fetchone() == (second_id, "5")
+        assert (await client.post(DELIVERY_PATH, headers=headers,
+                                  data={"action": "delete", "id": second_id})).status_code == 303
+        with oauth.db() as db:
+            assert db.execute("SELECT id FROM delivery_addresses WHERE owner=? AND preferred=1",
+                              (NAME,)).fetchone() == (first_id,)
+        assert (await client.post(PATH + "/logout", headers=headers)).status_code == 303
+        assert "Тестоград" not in (await client.get(DELIVERY_PATH)).text
 
         expired = (await client.post(PATH + "/api/open", headers=bridge, json={})).json()["ticket"]
         with oauth.db() as db:
