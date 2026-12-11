@@ -149,7 +149,18 @@ codex mcp add kupasok --url https://dd-bloggy.exe.xyz/kupasok/mcp \
 
 Codex читает переменную из окружения при запуске. На Mac с GUI можно настроить локальный `http_headers_helper`, который читает ключ из защищённого файла и возвращает заголовок `Authorization`. [Настройки MCP в Codex](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 
-Прямое подключение через плагин ChatGPT требует отдельного OAuth для Купаска. [Авторизация плагинов OpenAI](https://developers.openai.com/plugins/build/auth)
+### Личный плагин ChatGPT
+
+В [плагинах ChatGPT](https://chatgpt.com/plugins) выбери **Add custom MCP server**, укажи URL `https://dd-bloggy.exe.xyz/kupasok/mcp`, авторизацию **OAuth** и клиент **Client ID Metadata Document (CIMD)**. Если форма запрашивает область доступа, укажи `shopping`. Она даёт доступ к трём инструментам для семейного списка «Купить». Установи созданный плагин в своём аккаунте. [Подключение личного MCP](https://developers.openai.com/api/docs/guides/custom-mcp-server)
+
+На странице подключения Купасок покажет код запроса. Владелец подтверждает его на VM, затем возвращается на страницу и нажимает **Продолжить подключение**.
+
+```bash
+sudo /opt/dd-kupasok/mcp-venv/bin/python -B /opt/dd-kupasok/agent_oauth.py \
+  /var/lib/dd-kupasok-mcp/oauth.sqlite3 https://dd-bloggy.exe.xyz '<код запроса>'
+```
+
+Код запроса действует 10 минут, выдаваемый код авторизации одноразовый. Служба проверяет PKCE и назначение токена. Токен доступа действует час, токен обновления заменяется при использовании. База OAuth хранится в отдельном каталоге службы. Существующий ключ Codex не участвует в авторизации ChatGPT.
 
 ## Тесты
 
@@ -166,7 +177,7 @@ docker run --rm --name "kupasok-tests-$$" --label app=kupasok-tests --network no
 ```bash
 docker run --rm --name "kupasok-mcp-tests-$$" --label app=kupasok-mcp-test \
   -v "$PWD":/app:ro -w /app -e PYTHONPATH=/app/server python:3.12-slim \
-  sh -ec 'pip install -r server/requirements-mcp.txt && python -B tests/mcp_integration.py'
+  sh -ec 'pip install -r server/requirements-mcp.txt && python -B tests/oauth_integration.py && python -B tests/mcp_integration.py'
 ```
 
 ## Репозиторий

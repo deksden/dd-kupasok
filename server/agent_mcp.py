@@ -14,6 +14,7 @@ from pydantic import Field
 from starlette.responses import JSONResponse
 import uvicorn
 
+from agent_oauth import AgentOAuth, SCOPE
 from agent_tools import MAX_BATCH, MAX_OFFSET, MAX_PAGE_SIZE, REQUEST_ID
 from kupasok import MAX_ITEM
 
@@ -23,7 +24,7 @@ RequestID = Annotated[str, Field(pattern=f"^{REQUEST_ID.pattern}$",
                                 description="A UUID generated once for this batch of purchases.")]
 
 
-def create_app(token, public_host, backend_url="http://127.0.0.1:8795/kupasok/agent"):
+def create_app(token, public_host, backend_url="http://127.0.0.1:8795/kupasok/agent", *, oauth_database=None):
     if len(token) < 32 or not token.isascii():
         raise ValueError("Configure a dedicated MCP token with at least 32 ASCII characters")
     server = FastMCP(
@@ -57,9 +58,11 @@ def create_app(token, public_host, backend_url="http://127.0.0.1:8795/kupasok/ag
             raise ValueError("Kupasok is temporarily unavailable")
         return response.json()
 
+    oauth = AgentOAuth(oauth_database, f"https://{public_host}", MCP_PATH) if oauth_database else None
+    auth_meta = {"securitySchemes": [{"type": "oauth2", "scopes": [SCOPE]}]} if oauth else None
     read_only = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 
-    @server.tool(annotations=read_only)
+    @server.tool(annotations=read_only, meta=auth_meta)
     async def list_items(
         limit: Annotated[int, Field(ge=1, le=MAX_PAGE_SIZE)] = 50,
         offset: Annotated[int, Field(ge=0, le=MAX_OFFSET)] = 0,
@@ -69,7 +72,7 @@ def create_app(token, public_host, backend_url="http://127.0.0.1:8795/kupasok/ag
 
     @server.tool(annotations=ToolAnnotations(
         readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False,
-    ))
+    ), meta=auth_meta)
     async def add_items(
         titles: Annotated[list[Annotated[str, Field(min_length=1, max_length=MAX_ITEM)]],
                           Field(min_length=1, max_length=MAX_BATCH)],
@@ -78,20 +81,26 @@ def create_app(token, public_host, backend_url="http://127.0.0.1:8795/kupasok/ag
         """Queue purchases for the Mac to add to «Купить». For retries reuse the UUID and the same titles."""
         return await call("add_items", titles=titles, request_id=request_id)
 
-    @server.tool(annotations=read_only)
+    @server.tool(annotations=read_only, meta=auth_meta)
     async def get_icloud_status(request_id: RequestID) -> dict[str, Any]:
         """Check an add_items receipt. Applied means the Mac found or saved each item in shared Apple Reminders."""
         return await call("get_icloud_status", request_id=request_id)
 
     app = server.streamable_http_app()
-    expected = headers["Authorization"].encode("ascii")
+    if oauth:
+        app.router.routes.extend(oauth.routes())
+    expected = token.encode("ascii")
 
     async def authenticated_app(scope, receive, send):
-        if scope["type"] == "http":
+        if scope["type"] == "http" and scope["path"] == MCP_PATH:
             values = [value for name, value in scope["headers"] if name == b"authorization"]
-            if len(values) != 1 or not hmac.compare_digest(values[0], expected):
+            scheme, _, presented = values[0].partition(b" ") if len(values) == 1 else (b"", b"", b"")
+            authorized = scheme.lower() == b"bearer" and hmac.compare_digest(presented, expected)
+            if not authorized and oauth and scheme.lower() == b"bearer" and presented.isascii():
+                authorized = await oauth.load_access_token(presented.decode("ascii")) is not None
+            if not authorized:
                 response = JSONResponse({"error": "unauthorized"}, status_code=401,
-                                        headers={"WWW-Authenticate": "Bearer"})
+                                        headers={"WWW-Authenticate": oauth.challenge if oauth else "Bearer"})
                 await response(scope, receive, send)
                 return
         await app(scope, receive, send)
@@ -103,4 +112,5 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.WARNING)
     token = (Path(os.environ["CREDENTIALS_DIRECTORY"]) / "agent-token").read_text().strip()
     host = os.environ.get("KUPASOK_MCP_PUBLIC_HOST", "dd-bloggy.exe.xyz")
-    uvicorn.run(create_app(token, host), host="127.0.0.1", port=8797, access_log=False)
+    database = Path(os.environ["STATE_DIRECTORY"]) / "oauth.sqlite3"
+    uvicorn.run(create_app(token, host, oauth_database=database), host="127.0.0.1", port=8797, access_log=False)
