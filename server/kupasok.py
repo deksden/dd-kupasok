@@ -16,6 +16,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zoneinfo import ZoneInfo
 import agent_tools
+import alice_reminders
 from classification import CATEGORY_IDS
 import list_sync
 from mobile import Mobile, PREFIX as MOBILE_PREFIX
@@ -195,6 +196,7 @@ class Store:
                 );
             """)
             list_sync.initialize(db)
+            alice_reminders.initialize(db)
             db.execute("BEGIN IMMEDIATE")
             if "pulled_at" not in {column[1] for column in db.execute("PRAGMA table_info(additions)")}:
                 db.execute("ALTER TABLE additions ADD COLUMN pulled_at INTEGER")
@@ -330,6 +332,25 @@ class Store:
             db.execute("BEGIN")
             return self.shopping_state(db, now)
 
+    def should_confirm_alice_removals(self, titles, now):
+        with self.db() as db:
+            db.execute("BEGIN")
+            state = self.shopping_state(db, now)
+            return bool(state and alice_reminders.needs_confirmation(db, titles, state[4]))
+
+    def observe_alice_removals(self, titles, now, corroborated):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            state = self.shopping_state(db, now)
+            if state:
+                alice_reminders.observe(db, titles, state[4], now, corroborated)
+
+    def claim_icloud_removals(self, now):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            state = self.shopping_state(db, now)
+            return alice_reminders.claim(db, now, state[4], PULL_LIMIT) if state else []
+
     def record_alice_poll(self, now, *, failed=False):
         try:
             with self.db() as db:
@@ -401,6 +422,7 @@ class Store:
                 "SELECT read_at, compared_at, failed_at FROM alice_sync_status WHERE singleton = 1"
             ).fetchone() or (None, None, None)
             to_icloud = db.execute("SELECT count(*) FROM additions WHERE applied_at IS NULL").fetchone()[0]
+            to_icloud += alice_reminders.queued_count(db)
             to_alice = db.execute("SELECT (SELECT count(*) FROM alice_shopping_outbox WHERE needs_review=0) + "
                                   "(SELECT count(*) FROM alice_shopping_removals) + "
                                   "(SELECT count(*) FROM purchase_history WHERE alice_pending = 1)").fetchone()[0]
@@ -417,13 +439,14 @@ class Store:
                 only_icloud = [icloud[key] for key in sorted(unmatched_icloud)]
                 only_alice = [present[key] for key in sorted(unmatched_alice)]
             comparing = db.execute("SELECT count(*) FROM alice_comparison_pending").fetchone()[0]
+            verifying_removal = alice_reminders.has_pending(db) and not alice_reminders.queued_count(db)
         return {"icloudAt": snapshot[0] if snapshot else None, "aliceEnabled": alice_enabled,
                 "aliceReadAt": read_at, "aliceComparedAt": compared_at, "aliceFailedAt": failed_at,
                 "waitingForICloud": to_icloud, "waitingForAlice": to_alice,
                 "aliceDifferenceCount": len(only_icloud) + len(only_alice),
                 "aliceMissingTitles": only_icloud[:5], "icloudMissingTitles": only_alice[:5],
                 "aliceComparisonCount": comparing,
-                "needsAliceComparison": (comparing > 0 or not snapshot or not baseline or
+                "needsAliceComparison": (comparing > 0 or verifying_removal or not snapshot or not baseline or
                                          set(json.loads(snapshot[1])) != set(json.loads(baseline[0])))}
 
     def reconcile_shopping(self, titles, now, aliases=(), expected_icloud=None, expected_rules=None, *,
@@ -550,6 +573,7 @@ class Store:
             db.execute("""INSERT INTO alice_sync_status (singleton, compared_at, verified_aliases) VALUES (1, ?, ?)
                           ON CONFLICT(singleton) DO UPDATE SET compared_at=excluded.compared_at,
                           verified_aliases=excluded.verified_aliases""", (now, json.dumps([rules.revision, verified])))
+            alice_reminders.bind(db, titles, rules)
             return to_icloud, to_alice
 
     def claim_alice_write(self, now):
@@ -583,6 +607,8 @@ class Store:
             state = self.shopping_state(db, now)
             if not state:
                 return False
+            if alice_reminders.has_pending(db):
+                return True
             if db.execute("""SELECT 1 FROM alice_shopping_removals
                              WHERE absent_at IS NOT NULL OR retry_at<=? LIMIT 1""",
                           (now + ALICE_RETRY_DELAY,)).fetchone():
@@ -648,15 +674,22 @@ class Store:
                 "AND (purchased_at IS NULL OR purchased_at >= ?) ORDER BY created_at, id", (cutoff,)
             )]}
 
-    def receive(self, items, applied, now, purchases=None, *, list_update=None, source="mac"):
+    def receive(self, items, applied, now, purchases=None, *, list_update=None, source="mac",
+                applied_removals=(), skipped_removals=()):
         changed = False
         removal_queued = False
+        reappeared = []
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             superseded = list_update is None and db.execute("SELECT 1 FROM reminder_clients LIMIT 1").fetchone()
             if list_update is not None:
                 opened, completed, removed = list_sync.merge(db, source, list_update)
                 purchases = opened, completed
+                captured, snapshot, _ = list_update
+                if applied_removals or skipped_removals:
+                    latest = db.execute("SELECT captured_at FROM reminder_clients WHERE source=?", (source,)).fetchone()
+                    if latest and latest[0] == captured:
+                        reappeared = alice_reminders.acknowledge(db, applied_removals, skipped_removals, snapshot, captured)
                 items = self.open_list_titles(db)
                 removal_queued = self.enqueue_alice_removals(db, removed, items, now)
             elif superseded:
@@ -679,6 +712,13 @@ class Store:
                     confirmed = rules.index(imported).keys() & rules.index(items).keys()
                     known = set(json.loads(baseline[0])) | {item for item in items if rules.key(item) in confirmed}
                     db.execute("UPDATE icloud_shopping_snapshot SET titles = ?", (json.dumps(sorted(known)),))
+            if reappeared:
+                before = db.execute("SELECT titles FROM alice_shopping_snapshot").fetchone()
+                if before:
+                    rules = self.shopping_rules(db)
+                    reopen = rules.index(reappeared)
+                    db.execute("UPDATE alice_shopping_snapshot SET titles=?",
+                               (json.dumps([title for title in json.loads(before[0]) if rules.key(title) not in reopen]),))
             if not superseded:
                 previous = db.execute("SELECT items, received_at FROM snapshot WHERE singleton=1").fetchone()
                 changed = (previous is None or now - previous[1] > SHOPPING_MAX_AGE
@@ -717,7 +757,7 @@ class Store:
                     clear_before = self.clear_before(now)
             result = ({"ok": True, "purchasesSaved": True, "clearBefore": clear_before,
                        "recorded": list_sync.recorded(db, list_update[1])} if list_update is not None else clear_before)
-        if (changed or removal_queued) and self.on_shopping_change:
+        if (changed or removal_queued or reappeared) and self.on_shopping_change:
             self.on_shopping_change()
         return result
 
@@ -910,7 +950,7 @@ class ManualSync:
                 self.uploaded = True
                 if self.phase == "icloud":
                     self.set_phase("ready" if alice_enabled else "aliceUnavailable")
-            elif self.phase == "apply" and not self.store.pending():
+            elif self.phase == "apply" and self.store.sync_status(alice_enabled)["waitingForICloud"] == 0:
                 self.set_phase("ready")
 
     def wait_for_alice(self, seconds):
@@ -1025,7 +1065,12 @@ class Handler(BaseHTTPRequestHandler):
             if not token or not hmac.compare_digest(token, self.server.bridge_token):
                 return 401, {"error": "unauthorized"}
             if self.path.endswith("/pull"):
-                return 200, {"commands": self.server.store.pending(claim_at=int(time.time()))}
+                now = int(time.time())
+                payload = self.read_json() if int(self.headers.get("Content-Length", "0")) else {}
+                response = {"commands": self.server.store.pending(claim_at=now)}
+                if payload.get("acceptRemovals") is True and self.server.alice_enabled:
+                    response["removals"] = self.server.store.claim_icloud_removals(now)
+                return 200, response
             if self.path.endswith("/wake"):
                 self.read_json()
                 return 200, {"sync": self.server.manual_sync.wait_for_mac()}
@@ -1052,7 +1097,15 @@ class Handler(BaseHTTPRequestHandler):
             now = int(time.time())
             update = (list_sync.parse_snapshot(payload["reminders"], now, 2 * MAX_SNAPSHOT_ITEMS, MAX_ITEM)
                       if "reminders" in payload else None)
-            result = self.server.store.receive(items, applied, now, purchases, list_update=update)
+            applied_removals, skipped_removals = (payload.get(name, []) for name in ("appliedRemovals", "skippedRemovals"))
+            for results in (applied_removals, skipped_removals):
+                if (not isinstance(results, list) or len(results) > PULL_LIMIT
+                        or not all(isinstance(key, str) and re.fullmatch(r"[a-f0-9-]{36}", key) for key in results)):
+                    raise InvalidRequest("Invalid removal acknowledgments")
+            if (applied_removals or skipped_removals) and (update is None or payload.get("snapshotComplete") is False):
+                raise InvalidRequest("Removal acknowledgment requires a complete reminder snapshot")
+            result = self.server.store.receive(items, applied, now, purchases, list_update=update,
+                                               applied_removals=applied_removals, skipped_removals=skipped_removals)
             if payload.get("snapshotComplete") is not False:
                 self.server.manual_sync.snapshot_received(self.server.alice_enabled)
             response = result if update is not None else {"ok": True}

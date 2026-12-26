@@ -16,6 +16,7 @@ from shopping_rules import BUILTIN_RULES, literal_purchase_key, purchase_signatu
 LOG = logging.getLogger(__name__)
 QUERIES = ("Покажи список покупок", "Что в моём списке покупок")
 ENTRY = re.compile(r"^\s*([1-9][0-9]*)\)\s+(.+?)\s*$")
+ITEM_COUNT = re.compile(r"\b(\d+)\s+товар(?:ов|а)?\s*:", re.IGNORECASE)
 ALICE_SINGLE_ITEM = re.compile(r"[\w .%()×+\-–—]+")
 EMPTY = re.compile(
     r"(?:\bсписок покупок (?:пока )?пуст\b|\bв (?:вашем |твоём |моём )?списке покупок "
@@ -86,15 +87,19 @@ def compare_lists(classifier, alice, icloud, seen_alice, seen_icloud, outbox, ru
                               ({first for first, _ in unresolved} - {first for first, _ in aliases}) & new_icloud)
 
 
-def parse_list(text, max_item, max_items):
-    entries = [match.groups() for line in text.splitlines() if (match := ENTRY.fullmatch(line))]
+def parse_list(text, max_item, max_items, *, require_count=False):
+    lines = text.splitlines()
+    entries = [match.groups() for line in lines if (match := ENTRY.fullmatch(line))]
+    counts = {int(match[1]) for line in lines if not ENTRY.fullmatch(line)
+              for match in ITEM_COUNT.finditer(line)}
     if entries:
-        if len(entries) <= max_items and all(
+        complete = counts == {len(entries)} if counts or require_count else True
+        if complete and len(entries) <= max_items and all(
             number == str(index) and len(title) <= max_item and title.strip()
             for index, (number, title) in enumerate(entries, 1)
         ):
             return [title for _, title in entries]
-    elif EMPTY.search(text):
+    elif not counts - {0} and EMPTY.search(text):
         return []
     raise UnrecognizedList()
 
@@ -108,6 +113,20 @@ async def fetch_list(dialog, max_item, max_items):
         except (UnrecognizedList, YandexDialogError):
             continue
     raise UnrecognizedList()
+
+
+async def corroborate_removals(dialog, titles, max_item, max_items):
+    from alice_vendor.yandex_dialog import YandexDialogError
+
+    expected = Counter(titles)
+    for query in QUERIES:
+        try:
+            snapshot = parse_list(await dialog.send(query, timeout=16), max_item, max_items, require_count=True)
+        except (UnrecognizedList, YandexDialogError, OSError, TimeoutError):
+            return False
+        if Counter(snapshot) != expected:
+            return False
+    return True
 
 
 async def clean_alice_duplicates(dialog, store, classifier, titles, max_item, max_items):
@@ -255,6 +274,9 @@ async def sync_once(dialog, store, classifier, max_item, max_items, not_sent=())
         titles = await fetch_list(dialog, max_item, max_items)
         store.record_alice_poll(int(time.time()))
         if clean:
+            observed = titles
+            verify_deletion = store.should_confirm_alice_removals(titles, int(time.time()))
+            corroborated = verify_deletion and await corroborate_removals(dialog, titles, max_item, max_items)
             try:
                 titles = await clean_alice_duplicates(dialog, store, classifier, titles, max_item, max_items)
             except Exception as error:
@@ -268,6 +290,11 @@ async def sync_once(dialog, store, classifier, max_item, max_items, not_sent=())
         icloud, seen_icloud, seen_alice, outbox, rules, _ = state
         comparison = await asyncio.to_thread(compare_lists, classifier, rules.index(titles), icloud,
                                              seen_alice, seen_icloud, outbox, rules)
+        if clean:
+            # A newly recognized spelling is evidence against a deletion. Only stable literal links can issue one.
+            alternatives = [icloud[left] for left, _ in comparison.aliases if left in icloud]
+            store.observe_alice_removals(observed + titles + alternatives, int(time.time()),
+                                         corroborated and not comparison.deferred_alice)
         return len(titles), store.reconcile_shopping(
             titles, int(time.time()), comparison.aliases, expected_icloud=icloud, expected_rules=rules.revision,
             deferred_alice=comparison.deferred_alice, deferred_icloud=comparison.deferred_icloud)
@@ -320,7 +347,7 @@ async def poll(credential, store, classifier, max_item, max_items, manual_sync):
                 pending_before = len(store.pending_alice_purchases())
                 count, incoming, outgoing = await sync_once(dialog, store, classifier, max_item, max_items,
                                                             not_sent=(ClientConnectorError,))
-                if incoming:
+                if incoming or store.sync_status(True)["waitingForICloud"]:
                     manual_sync.wake_mac()
                 manual_sync.finish_alice(request_id, failed=False)
                 draining = (0 < len(store.pending_alice_purchases()) < pending_before

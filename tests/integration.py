@@ -345,6 +345,79 @@ class ShoppingFlow(unittest.TestCase):
         self.assertEqual(store.pending(), [])
         self.assertEqual(store.reconcile_shopping(["Хлеб"], now + 4), (1, 0))
 
+    def test_alice_removal_requires_confirmed_absence_and_is_applied_to_the_linked_identity(self):
+        now = int(time.time()) - 30
+        store = self.server.store
+        self.server.alice_enabled = True
+        milk = Entry("a" * 64, "b" * 64, "Молоко", now * 1000, now * 1000, None)
+        store.receive([], [], now, list_update=(now * 1000, [milk], []))
+        store.reconcile_shopping(["молоко"], now)
+        self.assertTrue(store.should_confirm_alice_removals([], now))
+        store.observe_alice_removals([], now + 1, False)
+        self.assertEqual(store.claim_icloud_removals(now + 2), [])
+        store.observe_alice_removals([], now + 3, True)
+        store.reconcile_shopping([], now + 3)
+        self.assertEqual(store.claim_icloud_removals(now + 4), [])
+        self.stop()
+        self.start()
+        self.server.alice_enabled = True
+        store = self.server.store
+        store.observe_alice_removals([], now + 15, True)
+        store.reconcile_shopping([], now + 15)
+        self.assertEqual(self.post("sync/pull", {}, BRIDGE)[1], {"commands": []})
+        removals = self.post("sync/pull", {"acceptRemovals": True}, BRIDGE)[1]["removals"]
+        self.assertEqual(len(removals), 1)
+        command = removals[0]
+        self.assertEqual((command["reminderID"], command["title"], command["updatedAt"]),
+                         (milk.id, milk.title, milk.updated_at))
+        ack = {"items": [], "applied": [], "appliedRemovals": [command["id"]],
+               "reminders": {"capturedAt": (now + 20) * 1000, "items": []}, "includeSyncStatus": True}
+        for _ in range(2):
+            self.assertEqual(self.post("sync/push", ack, BRIDGE)[0], 200)
+        self.assertEqual(store.read()[0], [])
+        self.assertEqual(store.reconcile_shopping([], int(time.time())), (0, 0))
+        self.assertEqual(store.sync_status(True)["aliceDifferenceCount"], 0)
+        self.assertEqual(store.sync_status(True)["waitingForICloud"], 0)
+        self.assertEqual(store.reconcile_shopping(["молоко"], int(time.time())), (1, 0))
+
+    def test_alice_removal_does_not_apply_to_an_edited_icloud_reminder(self):
+        now = int(time.time()) - 20
+        store = self.server.store
+        item = Entry("a" * 64, "b" * 64, "Молоко", now * 1000, now * 1000, None)
+        store.receive([], [], now, list_update=(now * 1000, [item], []))
+        store.reconcile_shopping(["молоко"], now)
+        store.observe_alice_removals([], now + 1, True)
+        store.observe_alice_removals([], now + 7, True)
+        command = store.claim_icloud_removals(now + 7)[0]
+        edited = Entry(item.id, item.local_id, "Молоко безлактозное", item.created_at, (now + 8) * 1000, None)
+        store.receive([], [], now + 8, list_update=((now + 8) * 1000, [edited], []), source="phone")
+        self.assertEqual(store.claim_icloud_removals(now + 9), [])
+        store.receive([], [], now + 9, list_update=((now + 9) * 1000, [edited], []), skipped_removals=[command["id"]])
+        self.assertEqual(store.read()[0], [edited.title])
+
+    def test_alice_readd_after_issuing_a_removal_is_not_lost(self):
+        now = int(time.time()) - 20
+        store = self.server.store
+        item = Entry("a" * 64, "b" * 64, "Молоко", now * 1000, now * 1000, None)
+        store.receive([], [], now, list_update=(now * 1000, [item], []))
+        store.reconcile_shopping(["молоко"], now)
+        store.observe_alice_removals([], now + 1, True)
+        store.observe_alice_removals([], now + 7, True)
+        command = store.claim_icloud_removals(now + 8)[0]
+        store.observe_alice_removals(["молоко"], now + 9, False)
+        store.reconcile_shopping(["молоко"], now + 9)
+        self.assertEqual(store.claim_icloud_removals(now + 10), [])
+        store.receive([], [], now + 11, list_update=((now + 11) * 1000, [], []), applied_removals=[command["id"]])
+        self.assertEqual(store.reconcile_shopping(["молоко"], now + 12), (1, 0))
+        self.assertEqual(store.reconcile_shopping(["молоко"], now + 13), (0, 0))
+
+    def test_destructive_alice_comparison_requires_a_complete_card(self):
+        self.assertEqual(parse_list("В вашем списке покупок сейчас лежит 1 товар:\n1) сыр", 180, 100,
+                                    require_count=True), ["сыр"])
+        for reply in ("1) сыр", "В вашем списке покупок сейчас лежит 5 товаров:\n1) сыр"):
+            with self.assertRaises(UnrecognizedList):
+                parse_list(reply, 180, 100, require_count=True)
+
     def test_alice_write_timeout_is_checked_without_replay(self):
         store = self.server.store
         store.receive(["Мясо, 2 кг"], [], int(time.time()))

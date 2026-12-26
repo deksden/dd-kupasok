@@ -14,7 +14,7 @@ struct ShoppingRow: View {
                 .foregroundStyle(tint)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(label?.title ?? item.title)
+                Text(displayTitle)
                     .foregroundStyle(item.completed ? Color.secondary : Color.primary)
                     .strikethrough(item.completed)
                 ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
@@ -59,6 +59,14 @@ struct ShoppingRow: View {
         .accessibilityHint(item.completed ? "Вернуть в список" : "Отметить купленным")
         .accessibilityAction { action() }
         .accessibilityAction(named: Text("Редактировать")) { edit() }
+    }
+
+    private var displayTitle: String {
+        let title = (label?.title ?? item.title)
+            .precomposedStringWithCanonicalMapping.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard let first = title.first, let word = title.split(separator: " ").first,
+              !word.dropFirst().contains(where: \.isUppercase) else { return title }
+        return first.uppercased() + title.dropFirst()
     }
 
     private var notes: [String] {

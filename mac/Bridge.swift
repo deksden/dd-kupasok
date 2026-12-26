@@ -33,11 +33,25 @@ private struct Command: Decodable {
 
 private struct Pull: Decodable {
     let commands: [Command]
+    let removals: [Removal]?
+}
+
+private struct PullOptions: Encodable {
+    let acceptRemovals = true
+}
+
+private struct Removal: Decodable {
+    let id: String
+    let reminderID: String
+    let updatedAt: Int64
+    let title: String
 }
 
 private struct Snapshot: Encodable {
     let items: [String]
     let applied: [String]
+    let appliedRemovals: [String]
+    let skippedRemovals: [String]
     let reminders: ReminderListSnapshot
     let includeSyncStatus = true
 }
@@ -338,10 +352,33 @@ final class Bridge {
         guard EKEventStore.authorizationStatus(for: .reminder) == .fullAccess else {
             throw BridgeError.permission
         }
-        let pull: Pull = try await post("pull", body: Data("{}".utf8))
+        let pull: Pull = try await post("pull", body: JSONEncoder().encode(PullOptions()))
         store.reset()
         let list = try target()
-        let previous = try await reminders(in: list)
+        var previous = try await reminders(in: list)
+        var appliedRemovals: [String] = []
+        var skippedRemovals: [String] = []
+        var removedAny = false
+        for command in pull.removals ?? [] {
+            let matches = previous.compactMap { reminder -> (EKReminder, ReminderListEntry)? in
+                guard let entry = ShoppingReminder(reminder).listEntry(), entry.id == command.reminderID else { return nil }
+                return (reminder, entry)
+            }
+            if matches.isEmpty {
+                appliedRemovals.append(command.id)
+            } else if matches.count == 1, let (reminder, entry) = matches.first,
+                      !reminder.isCompleted, entry.updatedAt == command.updatedAt, entry.title == command.title {
+                try store.remove(reminder, commit: false)
+                appliedRemovals.append(command.id)
+                removedAny = true
+            } else {
+                skippedRemovals.append(command.id)
+            }
+        }
+        if removedAny {
+            try store.commit()
+            previous = try await reminders(in: list)
+        }
         var receipts = try readReceipts()
         try migrateLegacyNotes(in: previous, receipts: &receipts)
         var applied: [String] = []
@@ -393,7 +430,8 @@ final class Bridge {
         let titles = items.map { String(String.UnicodeScalarView($0.unicodeScalars.prefix(180))) }
         let snapshot = ReminderListSnapshot(capturedAt: ReminderListSnapshot.timestamp(),
                                             items: ReminderListSnapshot.entries(current.map(ShoppingReminder.init)), actions: [])
-        let body = try JSONEncoder().encode(Snapshot(items: titles, applied: applied, reminders: snapshot))
+        let body = try JSONEncoder().encode(Snapshot(items: titles, applied: applied, appliedRemovals: appliedRemovals,
+                                                     skippedRemovals: skippedRemovals, reminders: snapshot))
         let ack: ReminderListAcknowledgment = try await post("push", body: body)
         guard ack.ok else { throw BridgeError.serverRejected }
         syncStatus = ack.syncStatus
@@ -415,6 +453,6 @@ final class Bridge {
         } catch {
             sectionsProblem = "Не удалось обновить разделы в «Напоминаниях»."
         }
-        return applied.count
+        return applied.count + appliedRemovals.count
     }
 }
