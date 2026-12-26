@@ -19,7 +19,7 @@ import agent_tools
 from classification import CATEGORY_IDS
 import list_sync
 from mobile import Mobile, PREFIX as MOBILE_PREFIX
-from shopping_rules import BUILTIN_RULES, ShoppingRules, split_fragments
+from shopping_rules import BUILTIN_RULES, ShoppingRules, literal_purchase_key, split_fragments
 
 LIST_COMMANDS = {
     "список", "список покупок", "мой список покупок",
@@ -107,6 +107,7 @@ SHOPPING_MAX_AGE = 90
 ALICE_RETRY_DELAY = 15
 ALICE_CONFIRM_DELAY = 30
 ALICE_MAX_SENDS = 2
+ALICE_ABSENCE_DELAY = 5
 REMINDER_KEY = re.compile(r"[a-f0-9]{64}")
 
 
@@ -126,7 +127,8 @@ class Store:
                     request_key TEXT NOT NULL UNIQUE,
                     id TEXT NOT NULL UNIQUE,
                     title TEXT NOT NULL,
-                    applied_at INTEGER
+                    applied_at INTEGER,
+                    pulled_at INTEGER
                 );
                 CREATE TABLE IF NOT EXISTS snapshot (
                     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -163,6 +165,13 @@ class Store:
                     title TEXT NOT NULL,
                     PRIMARY KEY (source, title)
                 );
+                CREATE TABLE IF NOT EXISTS alice_shopping_removals (
+                    id TEXT PRIMARY KEY,
+                    original TEXT NOT NULL,
+                    target TEXT NOT NULL UNIQUE,
+                    retry_at INTEGER NOT NULL,
+                    absent_at INTEGER
+                );
                 CREATE TABLE IF NOT EXISTS shopping_rules (
                     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
                     rules TEXT NOT NULL
@@ -187,6 +196,9 @@ class Store:
             """)
             list_sync.initialize(db)
             db.execute("BEGIN IMMEDIATE")
+            if "pulled_at" not in {column[1] for column in db.execute("PRAGMA table_info(additions)")}:
+                db.execute("ALTER TABLE additions ADD COLUMN pulled_at INTEGER")
+                db.execute("UPDATE additions SET pulled_at=unixepoch() WHERE applied_at IS NULL")
             outbox_columns = {column[1] for column in db.execute("PRAGMA table_info(alice_shopping_outbox)")}
             if "before_titles" not in outbox_columns:
                 db.execute("ALTER TABLE alice_shopping_outbox ADD COLUMN before_titles TEXT")
@@ -226,12 +238,18 @@ class Store:
                 "SELECT title FROM additions WHERE request_key = ?", (request_key,)
             ).fetchone()[0]
 
-    def pending(self):
+    def pending(self, *, claim_at=None):
         with self.db() as db:
+            if claim_at is not None:
+                db.execute("BEGIN IMMEDIATE")
             rows = db.execute(
                 """SELECT id, title, request_key FROM additions WHERE applied_at IS NULL
                    ORDER BY sequence LIMIT ?""", (PULL_LIMIT,)
             )
+            rows = rows.fetchall()
+            if claim_at is not None:
+                db.executemany("UPDATE additions SET pulled_at=? WHERE id=? AND pulled_at IS NULL",
+                               ((claim_at, item_id) for item_id, _, _ in rows))
             commands = []
             for item_id, title, key in rows:
                 command = {"id": item_id, "title": title}
@@ -330,6 +348,50 @@ class Store:
         revision, aliases = json.loads(row[0]) if row and row[0] else (None, [])
         return {tuple(pair) for pair in aliases} if rules.revision == revision else set()
 
+    def enqueue_alice_removals(self, db, removed, items, now):
+        if not removed:
+            return False
+        snapshot = db.execute("SELECT titles FROM alice_shopping_snapshot").fetchone()
+        if not snapshot:
+            return False
+        rules = self.shopping_rules(db)
+        active = rules.index(items)
+        aliases = dict(self.verified_alice_aliases(db, rules))
+        targets = [(rules.key(target), target) for target in json.loads(snapshot[0])]
+        queued = db.total_changes
+        for original in removed:
+            key = rules.key(original)
+            if key in active:
+                continue
+            linked = {key, aliases.get(key)}
+            db.executemany("""INSERT OR IGNORE INTO alice_shopping_removals (id, original, target, retry_at)
+                              VALUES (?, ?, ?, ?)""",
+                           ((str(uuid.uuid4()), original, target, now) for target_key, target in targets
+                            if target_key in linked and target_key not in active))
+        return db.total_changes > queued
+
+    def pending_alice_removals(self, now):
+        with self.db() as db:
+            return db.execute("""SELECT id, target FROM alice_shopping_removals
+                                 WHERE retry_at <= ? ORDER BY retry_at, id LIMIT 5""", (now,)).fetchall()
+
+    def claim_alice_removal(self, job_id, now, revision, delay):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            state = self.shopping_state(db, now)
+            if not state or state[4].revision != revision:
+                return False
+            row = db.execute("""SELECT original, target FROM alice_shopping_removals
+                                WHERE id=? AND retry_at<=?""", (job_id, now)).fetchone()
+            if not row or any(state[4].key(title) in state[0] for title in row):
+                return False
+            db.execute("UPDATE alice_shopping_removals SET retry_at=? WHERE id=?", (now + delay, job_id))
+            return True
+
+    def finish_alice_removal(self, job_id):
+        with self.db() as db:
+            db.execute("DELETE FROM alice_shopping_removals WHERE id=?", (job_id,))
+
     def sync_status(self, alice_enabled):
         with self.db() as db:
             db.execute("BEGIN")
@@ -340,6 +402,7 @@ class Store:
             ).fetchone() or (None, None, None)
             to_icloud = db.execute("SELECT count(*) FROM additions WHERE applied_at IS NULL").fetchone()[0]
             to_alice = db.execute("SELECT (SELECT count(*) FROM alice_shopping_outbox WHERE needs_review=0) + "
+                                  "(SELECT count(*) FROM alice_shopping_removals) + "
                                   "(SELECT count(*) FROM purchase_history WHERE alice_pending = 1)").fetchone()[0]
             alice = db.execute("SELECT titles FROM alice_shopping_snapshot").fetchone()
             rules = self.shopping_rules(db)
@@ -379,16 +442,33 @@ class Store:
             if expected_rules is not None and rules.revision != expected_rules:
                 return None
             alice = rules.index(titles)
+            alice_literal = {literal_purchase_key(title) for title in titles}
+            held = set()
+            for job_id, original, target, absent_at in db.execute(
+                "SELECT id, original, target, absent_at FROM alice_shopping_removals"
+            ).fetchall():
+                key = rules.key(target)
+                active_again = rules.key(original) in icloud or key in icloud
+                present = literal_purchase_key(target) in alice_literal
+                confirmed_absent = not present and absent_at is not None and now - absent_at >= ALICE_ABSENCE_DELAY
+                if active_again or confirmed_absent:
+                    db.execute("DELETE FROM alice_shopping_removals WHERE id=?", (job_id,))
+                    continue
+                held.add(key)
+                if present and absent_at is not None:
+                    db.execute("UPDATE alice_shopping_removals SET absent_at=NULL WHERE id=?", (job_id,))
+                elif not present and absent_at is None:
+                    db.execute("UPDATE alice_shopping_removals SET absent_at=? WHERE id=?", (now, job_id))
             icloud_only, alice_only = icloud.keys() - alice.keys(), alice.keys() - icloud.keys()
             verified = set()
-            for left, right in sorted(self.verified_alice_aliases(db, rules)) + sorted(aliases):
+            previous_aliases = self.verified_alice_aliases(db, rules)
+            for left, right in sorted(previous_aliases) + sorted(aliases):
                 if left in icloud_only and right in alice_only:
                     verified.add((left, right))
                     equivalent[left] = {right}
                     equivalent[right] = {left}
                     icloud_only.remove(left)
                     alice_only.remove(right)
-            held = set()
             review_keys = {key for key, in db.execute("SELECT purchase FROM alice_shopping_outbox WHERE needs_review=1")}
             observed = Counter(rules.key(title) for title in titles)
             checks = db.execute("""SELECT purchase, title, before_titles, attempted_at, attempts, absent_at
@@ -429,6 +509,11 @@ class Store:
             db.executemany("INSERT INTO alice_comparison_pending VALUES (?, ?)",
                            [("alice", alice[key]) for key in delayed_alice] +
                            [("icloud", icloud[key]) for key in delayed_icloud])
+            unclaimed = db.execute("""SELECT id, title FROM additions WHERE applied_at IS NULL AND pulled_at IS NULL
+                                       AND request_key GLOB ?""", (ALICE_IMPORT_PREFIX + "*",)).fetchall()
+            db.executemany("DELETE FROM additions WHERE id=?",
+                           ((item_id,) for item_id, title in unclaimed
+                            if rules.key(title) not in alice or rules.key(title) in held))
             waiting = {rules.key(row[0]) for row in db.execute(
                 "SELECT title FROM additions WHERE applied_at IS NULL"
             )}
@@ -456,8 +541,12 @@ class Store:
             db.execute("INSERT INTO icloud_shopping_snapshot VALUES (1, ?) "
                        "ON CONFLICT(singleton) DO UPDATE SET titles = excluded.titles",
                        (json.dumps(raw_icloud),))
-            verified = sorted((left, right) for left, right in verified
-                              if right not in held and left not in review_keys)
+            # Keep the last verified spelling while one side confirms an observed removal.
+            verified.update((left, right) for left, right in previous_aliases
+                            if (left in icloud_only) != (right in alice_only)
+                            and left not in alice and right not in icloud
+                            and left not in equivalent and right not in equivalent)
+            verified = sorted((left, right) for left, right in verified if right not in held and left not in review_keys)
             db.execute("""INSERT INTO alice_sync_status (singleton, compared_at, verified_aliases) VALUES (1, ?, ?)
                           ON CONFLICT(singleton) DO UPDATE SET compared_at=excluded.compared_at,
                           verified_aliases=excluded.verified_aliases""", (now, json.dumps([rules.revision, verified])))
@@ -494,6 +583,10 @@ class Store:
             state = self.shopping_state(db, now)
             if not state:
                 return False
+            if db.execute("""SELECT 1 FROM alice_shopping_removals
+                             WHERE absent_at IS NOT NULL OR retry_at<=? LIMIT 1""",
+                          (now + ALICE_RETRY_DELAY,)).fetchone():
+                return True
             held = {state[4].key(title) for title, in db.execute(
                 "SELECT title FROM alice_comparison_pending WHERE source='icloud'")}
             return any(key in state[0] and (attempted_at is not None or key not in held)
@@ -557,12 +650,15 @@ class Store:
 
     def receive(self, items, applied, now, purchases=None, *, list_update=None, source="mac"):
         changed = False
+        removal_queued = False
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             superseded = list_update is None and db.execute("SELECT 1 FROM reminder_clients LIMIT 1").fetchone()
             if list_update is not None:
-                purchases = list_sync.merge(db, source, list_update)
+                opened, completed, removed = list_sync.merge(db, source, list_update)
+                purchases = opened, completed
                 items = self.open_list_titles(db)
+                removal_queued = self.enqueue_alice_removals(db, removed, items, now)
             elif superseded:
                 items = self.open_list_titles(db)
                 purchases = None
@@ -621,7 +717,7 @@ class Store:
                     clear_before = self.clear_before(now)
             result = ({"ok": True, "purchasesSaved": True, "clearBefore": clear_before,
                        "recorded": list_sync.recorded(db, list_update[1])} if list_update is not None else clear_before)
-        if changed and self.on_shopping_change:
+        if (changed or removal_queued) and self.on_shopping_change:
             self.on_shopping_change()
         return result
 
@@ -929,7 +1025,7 @@ class Handler(BaseHTTPRequestHandler):
             if not token or not hmac.compare_digest(token, self.server.bridge_token):
                 return 401, {"error": "unauthorized"}
             if self.path.endswith("/pull"):
-                return 200, {"commands": self.server.store.pending()}
+                return 200, {"commands": self.server.store.pending(claim_at=int(time.time()))}
             if self.path.endswith("/wake"):
                 self.read_json()
                 return 200, {"sync": self.server.manual_sync.wait_for_mac()}

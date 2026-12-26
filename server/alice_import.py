@@ -159,6 +159,35 @@ def possible_purchase_matches(title, others, rules):
                  or SequenceMatcher(None, key, rules.key(other), autojunk=False).ratio() >= 0.80)]
 
 
+async def apply_icloud_removals(dialog, store, titles, max_item, max_items):
+    rules = store.shopping_rules()
+    for job_id, target in store.pending_alice_removals(int(time.time())):
+        key = literal_purchase_key(target)
+        matches = [title for title in titles if literal_purchase_key(title) == key]
+        if not matches:
+            continue
+        name = matches[0]
+        phrase = re.compile(r"(?<!\w)" + re.escape(key) + r"(?!\w)")
+        unsafe = (not ALICE_SINGLE_ITEM.fullmatch(name) or re.search(r"\bи\b", name, re.IGNORECASE)
+                  or any(phrase.search(literal_purchase_key(title))
+                         for title in titles if literal_purchase_key(title) != key))
+        if not store.claim_alice_removal(job_id, int(time.time()), rules.revision, 60 if unsafe else 15) or unsafe:
+            continue
+        before = Counter(titles)
+        try:
+            await dialog._send(f"Удали из списка покупок {name}", timeout=16)
+        except Exception as error:
+            LOG.warning("Alice reminder removal not acknowledged (%s)", type(error).__name__)
+        titles = await fetch_list(dialog, max_item, max_items)
+        after = Counter(titles)
+        if before - after == Counter(matches) and not any(literal_purchase_key(title) == key for title in titles):
+            store.finish_alice_removal(job_id)
+        elif (before - after) - Counter(matches):
+            LOG.warning("Alice removal also changed other shopping rows")
+            break
+    return titles
+
+
 async def clear_bought_from_alice(dialog, store, titles, max_item, max_items, *, classifier=None):
     rules = store.shopping_rules()
     changes = 0
@@ -231,6 +260,7 @@ async def sync_once(dialog, store, classifier, max_item, max_items, not_sent=())
             except Exception as error:
                 LOG.warning("Alice duplicate cleanup postponed (%s)", type(error).__name__)
                 titles = await fetch_list(dialog, max_item, max_items)
+            titles = await apply_icloud_removals(dialog, store, titles, max_item, max_items)
             titles = await clear_bought_from_alice(dialog, store, titles, max_item, max_items, classifier=classifier)
         state = store.shopping_comparison(int(time.time()))
         if not state:

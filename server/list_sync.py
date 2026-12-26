@@ -80,7 +80,7 @@ def merge(db, source, payload):
     captured, snapshot, actions = payload
     last = db.execute("SELECT captured_at, observations FROM reminder_clients WHERE source = ?", (source,)).fetchone()
     if last and captured <= last[0]:
-        return [], []
+        return [], [], []
 
     previous = json.loads(last[1]) if last else {}
     current = {row[0]: Entry(*row) for row in db.execute("SELECT * FROM reminder_list")}
@@ -95,6 +95,7 @@ def merge(db, source, payload):
                 save(db, current[entry.id])
             db.execute("DELETE FROM reminder_list WHERE id = ?", (entry.local_id,))
 
+    previously_open = {entry.id: entry for entry in current.values() if not entry.removed and entry.purchased_at is None}
     changed = {}
     observations = {}
     identities = {entry.local_id: entry.id for entry in snapshot}
@@ -117,17 +118,29 @@ def merge(db, source, payload):
         observations[entry.local_id] = [entry.id, version]
 
     visible_ids = {entry.id for entry in snapshot}
+    confirmed_missing = []
     # macOS and native Reminders can delete items without sending an explicit action.
     # Absence only removes an item whose current version this device already saw.
-    for id, version in [value for key, value in previous.items() if key not in observations]:
+    for local_id, (id, version) in previous.items():
+        if local_id in observations or id in visible_ids:
+            continue
         row = current.get(id)
-        if id not in visible_ids and row and not row.removed and row.updated_at == version and captured > version:
-            save(db, replace(row, updated_at=captured, removed=True, missing_from=source))
+        if row is None or row.updated_at != version or captured <= version:
+            continue
+        if not row.removed:
+            current[id] = replace(row, updated_at=captured, removed=True, missing_from=source)
+            save(db, current[id])
+            if row.purchased_at is None:
+                observations[local_id] = [id, captured]
+        elif row.missing_from == source and row.purchased_at is None:
+            # Confirm a missing open reminder on the next fresh upload before changing another service.
+            confirmed_missing.append(row.title)
     for action in actions:
         id = identities.get(action.local_id, action.id)
         row = changed.get(id)
         if id not in visible_ids and row and not row.removed and row.updated_at <= action.updated_at:
-            save(db, replace(row, updated_at=max(captured, row.updated_at), removed=True))
+            current[id] = replace(row, updated_at=max(captured, row.updated_at), removed=True)
+            save(db, current[id])
 
     db.execute("INSERT INTO reminder_clients VALUES (?, ?, ?) ON CONFLICT(source) DO UPDATE SET "
                "captured_at = excluded.captured_at, observations = excluded.observations",
@@ -135,7 +148,11 @@ def merge(db, source, payload):
     opened = [key for row in changed.values() if row.purchased_at is None for key in {row.id, row.local_id}]
     completed = [{"id": row.id, "localID": row.local_id, "title": row.title, "purchasedAt": row.purchased_at}
                  for row in changed.values() if row.purchased_at is not None]
-    return opened, completed
+    removed_open_titles = confirmed_missing + [
+        entry.title for id, entry in previously_open.items()
+        if current[id].removed and current[id].missing_from is None and current[id].purchased_at is None
+    ]
+    return opened, completed, removed_open_titles
 
 
 def save(db, row):

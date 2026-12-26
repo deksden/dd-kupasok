@@ -16,6 +16,7 @@ from urllib.request import Request, urlopen
 from alice_import import UnrecognizedList, clean_alice_duplicates, clear_bought_from_alice, compare_lists, parse_list, sync_once
 from kupasok import FRESH_FOR, LOCAL_TIME, make_server
 from classification import Classifier, decorated
+from list_sync import Entry
 from mobile import ATTEMPT_WINDOW, CODE_ALPHABET, MAX_FAILED_ATTEMPTS
 from shopping_rules import BUILTIN_RULES, literal_purchase_key
 
@@ -284,6 +285,66 @@ class ShoppingFlow(unittest.TestCase):
         self.assertEqual(store.reconcile_shopping(["молоко", "макароны 2 пачки", "Тёртый сыр"], now + 4), (1, 0))
         self.assertNotEqual(store.pending()[0]["id"], commands[1]["id"])
 
+    def test_confirmed_icloud_removal_survives_restart_and_can_be_added_again(self):
+        store = self.server.store
+        now = int(time.time()) - 4
+        milk = Entry("a" * 64, "a" * 64, "Молоко", (now - 1) * 1000, (now - 1) * 1000, None)
+        bread = Entry("b" * 64, "b" * 64, "Хлеб", (now - 1) * 1000, (now - 1) * 1000, None)
+        alice_titles = ["коровье молоко", "хлеб"]
+        store.receive([], [], now, list_update=(now * 1000, [milk, bread], []))
+        store.reconcile_shopping(alice_titles, now, aliases={("молоко", "коровье молоко")})
+        store.receive([], [], now + 1, list_update=((now + 1) * 1000, [bread], []))
+        self.assertEqual(store.pending_alice_removals(now + 1), [])
+        store.reconcile_shopping(alice_titles, now + 1)
+        store.receive([], [], now + 2, list_update=((now + 2) * 1000, [bread], []))
+        self.assertEqual(store.sync_status(True)["waitingForAlice"], 1)
+        self.stop()
+        self.start()
+        store = self.server.store
+        dialog = AsyncMock()
+        with patch("alice_import.fetch_list", side_effect=[alice_titles, ["хлеб"]]):
+            asyncio.run(sync_once(dialog, store, self.server.mobile.classifier, 180, 100))
+        dialog._send.assert_awaited_once_with("Удали из списка покупок коровье молоко", timeout=16)
+        self.assertEqual(store.sync_status(True)["aliceDifferenceCount"], 0)
+        self.assertEqual(store.sync_status(True)["waitingForAlice"], 0)
+        self.assertEqual(store.pending(), [])
+        with store.db() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM purchase_history").fetchone()[0], 0)
+        self.assertEqual(store.reconcile_shopping(alice_titles, now + 10), (1, 0))
+        self.assertEqual(store.reconcile_shopping(alice_titles, now + 11), (0, 0))
+
+    def test_icloud_removal_cancels_if_purchase_is_open_again(self):
+        store = self.server.store
+        now = int(time.time()) - 4
+        milk = Entry("a" * 64, "a" * 64, "Молоко", (now - 1) * 1000, (now - 1) * 1000, None)
+        removed = Entry(milk.id, milk.local_id, milk.title, milk.created_at, (now + 1) * 1000, None, True)
+        store.receive([], [], now, list_update=(now * 1000, [milk], []), source="phone")
+        store.reconcile_shopping(["молоко"], now)
+        store.receive([], [], now + 1, list_update=((now + 1) * 1000, [], [removed]), source="phone")
+        self.assertEqual(store.sync_status(True)["waitingForAlice"], 1)
+        restored = Entry("c" * 64, "c" * 64, "Молоко", (now + 2) * 1000, (now + 2) * 1000, None)
+        store.receive([], [], now + 2, list_update=((now + 2) * 1000, [restored], []), source="phone")
+        dialog = AsyncMock()
+        with patch("alice_import.fetch_list", return_value=["молоко"]):
+            asyncio.run(sync_once(dialog, store, self.server.mobile.classifier, 180, 100))
+        dialog._send.assert_not_awaited()
+        self.assertEqual(store.sync_status(True)["waitingForAlice"], 0)
+        self.assertEqual(store.sync_status(True)["aliceDifferenceCount"], 0)
+
+    def test_alice_removal_only_cancels_imports_the_mac_has_not_claimed(self):
+        store = self.server.store
+        now = int(time.time())
+        store.receive([], [], now)
+        store.reconcile_shopping(["Молоко"], now)
+        claimed = self.post("sync/pull", {}, BRIDGE)[1]["commands"][0]
+        store.reconcile_shopping(["Молоко", "Хлеб"], now + 1)
+        self.assertEqual(len(store.pending()), 2)
+        store.reconcile_shopping([], now + 2)
+        self.assertEqual(store.pending(), [claimed])
+        store.receive(["Молоко"], [claimed["id"]], now + 3)
+        self.assertEqual(store.pending(), [])
+        self.assertEqual(store.reconcile_shopping(["Хлеб"], now + 4), (1, 0))
+
     def test_alice_write_timeout_is_checked_without_replay(self):
         store = self.server.store
         store.receive(["Мясо, 2 кг"], [], int(time.time()))
@@ -355,7 +416,7 @@ class ShoppingFlow(unittest.TestCase):
 
     def test_old_exception_is_reconciled_using_an_alice_alias_without_restoring_deletions(self):
         store = self.server.store
-        now = int(time.time())
+        now = int(time.time()) - 4
         rules = store.shopping_rules().values.copy()
         rules["aliases"] += "\nЗакуска к пиву = Пивная закуска"
         store.update_shopping_rules(rules)
