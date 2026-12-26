@@ -10,6 +10,7 @@ struct ListSyncStatus: Decodable, Sendable {
     let waitingForAlice: Int
     let aliceReviewCount: Int?
     let aliceReviewTitles: [String]?
+    let aliceComparisonCount: Int?
     let needsAliceComparison: Bool
 }
 

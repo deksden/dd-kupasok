@@ -4,6 +4,7 @@ import logging
 import re
 import time
 from collections import Counter
+from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from threading import Thread
 from urllib.error import URLError
@@ -27,38 +28,62 @@ class UnrecognizedList(Exception):
     pass
 
 
-def find_aliases(classifier, alice, icloud, seen_alice, seen_icloud, outbox, rules=BUILTIN_RULES):
+@dataclass
+class ShoppingComparison:
+    aliases: set = field(default_factory=set)
+    deferred_alice: set = field(default_factory=set)
+    deferred_icloud: set = field(default_factory=set)
+
+
+def compare_lists(classifier, alice, icloud, seen_alice, seen_icloud, outbox, rules=BUILTIN_RULES):
     if not classifier.key:
-        return set()
+        return ShoppingComparison()
     model = classifier.model_chain()
     local = icloud | outbox
-    new_alice = alice.keys() - seen_alice
-    new_icloud = (icloud.keys() - seen_icloud) | outbox.keys()
+    new_alice = alice.keys() - seen_alice - local.keys()
+    new_icloud = ((icloud.keys() - seen_icloud) | outbox.keys()) - alice.keys()
     if not (new_alice or new_icloud):
-        return set()
+        return ShoppingComparison()
     titles = alice | local
     groups = {key: decorated(title, rules)["groupID"] for key, title in titles.items()}
     signatures = {key: purchase_signature(title) for key, title in titles.items()}
     candidates = {}
-    for target, changed in ((local, new_alice), (alice, new_icloud)):
-        for key in changed - target.keys():
+    for target, changed, from_alice in ((local, new_alice, True), (alice, new_icloud, False)):
+        for key in changed:
             matches = []
             for other in target:
                 if signatures[key] != signatures[other]:
                     continue
                 similarity = SequenceMatcher(None, key, other, autojunk=False).ratio()
-                if similarity >= 0.55 or groups[key] == groups[other] != "unknown":
+                if similarity >= 0.55 or (similarity >= 0.45 and groups[key] == groups[other] != "unknown"):
                     matches.append((similarity, other))
             for similarity, other in sorted(matches, reverse=True)[:3]:
-                pair = tuple(sorted((key, other)))
+                pair = (other, key) if from_alice else (key, other)
                 candidates[pair] = similarity
-    ordered = sorted(candidates, key=lambda pair: (-candidates[pair], pair))[:16]
-    pairs = tuple((titles[first], titles[second]) for first, second in ordered)
-    try:
-        return {ordered[index] for index in classifier.match_purchases(pairs, model, rules.model_guidance)}
-    except (URLError, OSError, ValueError, KeyError, TypeError, AttributeError):
-        LOG.warning("Shopping comparison model unavailable")
-        return set()
+    ordered = sorted(candidates, key=lambda pair: (-candidates[pair], pair))
+    matches, uncertain = set(), set()
+    for offset in range(0, len(ordered), 16):
+        batch = ordered[offset:offset + 16]
+        pairs = tuple((titles[first], titles[second]) for first, second in batch)
+        try:
+            verdicts = classifier.judge_purchases(pairs, model, rules.model_guidance)
+        except (URLError, OSError, ValueError, KeyError, TypeError, AttributeError):
+            LOG.warning("Shopping comparison model unavailable")
+            uncertain.update(ordered[offset:])
+            break
+        for edge, verdict in zip(batch, verdicts, strict=True):
+            if verdict == "same":
+                matches.add(edge)
+            elif verdict == "uncertain":
+                uncertain.add(edge)
+
+    counts_icloud = Counter(first for first, _ in matches)
+    counts_alice = Counter(second for _, second in matches)
+    aliases = {edge for edge in matches if counts_icloud[edge[0]] == counts_alice[edge[1]] == 1}
+    unresolved = uncertain | (matches - aliases)
+    return ShoppingComparison(aliases,
+                              ({second for _, second in unresolved} - {second for _, second in aliases}) & new_alice,
+                              ({first for first, _ in unresolved} - {first for first, _ in aliases}) & new_icloud)
 
 
 def parse_list(text, max_item, max_items):
@@ -151,13 +176,16 @@ async def clear_bought_from_alice(dialog, store, titles, max_item, max_items, *,
                     break
                 if candidates:
                     try:
-                        verified = await asyncio.to_thread(
-                            classifier.match_purchases, tuple((title, candidate) for candidate in candidates),
+                        verdicts = await asyncio.to_thread(
+                            classifier.judge_purchases, tuple((title, candidate) for candidate in candidates),
                             classifier.model_chain(), rules.model_guidance, 0.98)
                     except (URLError, OSError, ValueError, KeyError, TypeError, AttributeError):
                         LOG.warning("Alice purchase comparison unavailable")
                         break
-                    keys = {rules.key(candidates[index]) for index in verified}
+                    if "uncertain" in verdicts:
+                        break
+                    keys = {rules.key(candidate) for candidate, verdict in zip(candidates, verdicts, strict=True)
+                            if verdict == "same"}
                     matches = [item for item in titles if rules.key(item) in keys]
             if not matches:
                 store.finish_alice_purchase(item_id, purchased_at)
@@ -204,10 +232,11 @@ async def sync_once(dialog, store, classifier, max_item, max_items, not_sent=())
         if not state:
             return len(titles), None
         icloud, seen_icloud, seen_alice, outbox, rules, _ = state
-        aliases = await asyncio.to_thread(find_aliases, classifier, rules.index(titles), icloud,
-                                          seen_alice, seen_icloud, outbox, rules)
-        return len(titles), store.reconcile_shopping(titles, int(time.time()), aliases,
-                                                    expected_icloud=icloud, expected_rules=rules.revision)
+        comparison = await asyncio.to_thread(compare_lists, classifier, rules.index(titles), icloud,
+                                             seen_alice, seen_icloud, outbox, rules)
+        return len(titles), store.reconcile_shopping(
+            titles, int(time.time()), comparison.aliases, expected_icloud=icloud, expected_rules=rules.revision,
+            deferred_alice=comparison.deferred_alice, deferred_icloud=comparison.deferred_icloud)
 
     count, queued = await reconcile(clean=True)
     incoming, outgoing = queued or (0, 0)

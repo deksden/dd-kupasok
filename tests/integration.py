@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, call, patch
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from alice_import import UnrecognizedList, clean_alice_duplicates, clear_bought_from_alice, find_aliases, parse_list, sync_once
+from alice_import import UnrecognizedList, clean_alice_duplicates, clear_bought_from_alice, compare_lists, parse_list, sync_once
 from kupasok import FRESH_FOR, LOCAL_TIME, make_server
 from classification import Classifier, decorated
 from mobile import ATTEMPT_WINDOW, CODE_ALPHABET, MAX_FAILED_ATTEMPTS
@@ -79,6 +79,7 @@ class ShoppingFlow(unittest.TestCase):
             self.assertEqual(first, {"icloudAt": 100, "aliceEnabled": True, "aliceReadAt": None,
                                      "aliceComparedAt": None, "aliceFailedAt": None, "waitingForICloud": 0,
                                      "waitingForAlice": 0, "aliceReviewCount": 0, "aliceReviewTitles": [],
+                                     "aliceComparisonCount": 0,
                                      "needsAliceComparison": True})
             store.record_alice_poll(101)
             self.assertEqual(store.reconcile_shopping(["Сыр"], 102), (1, 1))
@@ -321,11 +322,11 @@ class ShoppingFlow(unittest.TestCase):
         store.receive([], [], 60, ([], [bought]))
         dialog = AsyncMock()
         titles = ["попкорн соленый", "хлеб"]
-        with patch.object(classifier, "match_purchases", side_effect=URLError("offline")):
+        with patch.object(classifier, "judge_purchases", side_effect=URLError("offline")):
             asyncio.run(clear_bought_from_alice(dialog, store, titles, 180, 100, classifier=classifier))
         dialog._send.assert_not_awaited()
         self.assertEqual(len(store.pending_alice_purchases()), 1)
-        with (patch.object(classifier, "match_purchases", return_value=(0,)) as decision,
+        with (patch.object(classifier, "judge_purchases", return_value=("same",)) as decision,
               patch("alice_import.fetch_list", return_value=["хлеб"])):
             remaining = asyncio.run(clear_bought_from_alice(dialog, store, titles, 180, 100, classifier=classifier))
         self.assertEqual(decision.call_args.args[-1], 0.98)
@@ -339,6 +340,52 @@ class ShoppingFlow(unittest.TestCase):
         self.assertEqual(literal_purchase_key("Фарш 0,5 кг"), literal_purchase_key("фарш 500гр"))
         self.assertNotEqual(literal_purchase_key("Молоко 1 л"), literal_purchase_key("молоко 2 л"))
         self.assertNotEqual(literal_purchase_key("Творог 5%"), literal_purchase_key("творог 9 %"))
+
+    def test_model_outage_defers_only_similar_purchases_and_recovers_after_restart(self):
+        store = self.server.store
+        classifier = self.server.mobile.classifier
+        classifier.key = "fixture"
+        now = int(time.time())
+        store.receive(["Картофель"], [], now)
+        self.assertEqual(store.reconcile_shopping([], now), (0, 1))
+        dialog = AsyncMock()
+        alice = ["картошка", "молоко"]
+        with (patch("alice_import.fetch_list", return_value=alice),
+              patch.object(classifier, "duplicate_plan", return_value=[]),
+              patch.object(classifier, "judge_purchases", side_effect=URLError("offline"))):
+            asyncio.run(sync_once(dialog, store, classifier, 180, 100))
+        self.assertEqual(store.sync_status(True)["aliceComparisonCount"], 2)
+        self.assertEqual([item["title"] for item in store.pending()], ["молоко"])
+        self.assertIsNone(store.claim_alice_write(now))
+        dialog._send.assert_not_awaited()
+
+        self.stop()
+        self.start()
+        store, classifier = self.server.store, self.server.mobile.classifier
+        classifier.key = "fixture"
+        with (patch("alice_import.fetch_list", return_value=alice),
+              patch.object(classifier, "duplicate_plan", return_value=[]),
+              patch.object(classifier, "judge_purchases", return_value=("same",))):
+            asyncio.run(sync_once(dialog, store, classifier, 180, 100))
+        self.assertEqual(store.sync_status(True)["aliceComparisonCount"], 0)
+        self.assertEqual(store.sync_status(True)["waitingForAlice"], 0)
+        self.assertEqual([item["title"] for item in store.pending()], ["молоко"])
+        dialog._send.assert_not_awaited()
+
+    def test_comparison_holds_ambiguous_aliases_and_low_confidence(self):
+        classifier = self.server.mobile.classifier
+        classifier.key = "fixture"
+        icloud = BUILTIN_RULES.index(["Картофель"])
+        alice = BUILTIN_RULES.index(["Картошка", "Картофиль"])
+        with patch.object(classifier, "judge_purchases", return_value=("same", "same")):
+            comparison = compare_lists(classifier, alice, icloud, set(), set(), {})
+        self.assertEqual(comparison.aliases, set())
+        self.assertEqual(comparison.deferred_alice, alice.keys())
+        self.assertEqual(comparison.deferred_icloud, icloud.keys())
+        answer = {"answers": {"match": {"choice": "different", "probabilities": {"different": 0.66}}}}
+        with patch.object(classifier, "openrouter", return_value=answer):
+            verdict = classifier.judge_purchases((("Картофель", "Картошка"),), classifier.model_chain())
+        self.assertEqual(verdict, ("uncertain",))
 
     def test_cpa_hub_uses_managed_auto_and_converts_value_questions(self):
         classifier = Classifier(self.server.store, "old-direct-token", "fixture/default",
@@ -381,7 +428,7 @@ class ShoppingFlow(unittest.TestCase):
         with patch.object(classifier, "openrouter", return_value={"answers": {"match": {
             "choice": "same", "probabilities": {"same": 0.97},
         }}}) as decide:
-            aliases = find_aliases(classifier, alice, icloud, set(), set(), {})
+            aliases = compare_lists(classifier, alice, icloud, set(), set(), {}).aliases
             decide.assert_called_once()
             self.assertEqual(decide.call_args.args[-1], classifier.selected_model())
         self.assertEqual(aliases, {("картофель", "картошка")})

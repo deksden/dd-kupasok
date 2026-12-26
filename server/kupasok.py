@@ -149,6 +149,11 @@ class Store:
                     before_titles TEXT,
                     needs_review INTEGER NOT NULL DEFAULT 0
                 );
+                CREATE TABLE IF NOT EXISTS alice_comparison_pending (
+                    source TEXT NOT NULL CHECK (source IN ('alice', 'icloud')),
+                    title TEXT NOT NULL,
+                    PRIMARY KEY (source, title)
+                );
                 CREATE TABLE IF NOT EXISTS shopping_rules (
                     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
                     rules TEXT NOT NULL
@@ -266,8 +271,12 @@ class Store:
         last_icloud = db.execute("SELECT titles FROM icloud_shopping_snapshot").fetchone()
         last_alice = db.execute("SELECT titles FROM alice_shopping_snapshot").fetchone() if last_icloud else None
         outbox = dict(db.execute("SELECT purchase, title FROM alice_shopping_outbox"))
-        return (icloud, set(rules.index(json.loads(last_icloud[0]))) if last_icloud else set(),
-                set(rules.index(json.loads(last_alice[0]))) if last_alice else set(), outbox, rules, raw_icloud)
+        pending = {"icloud": set(), "alice": set()}
+        for system, title in db.execute("SELECT source, title FROM alice_comparison_pending"):
+            pending[system].add(rules.key(title))
+        seen_icloud = set(rules.index(json.loads(last_icloud[0]))) if last_icloud else set()
+        seen_alice = set(rules.index(json.loads(last_alice[0]))) if last_alice else set()
+        return (icloud, seen_icloud - pending["icloud"], seen_alice - pending["alice"], outbox, rules, raw_icloud)
 
     def shopping_comparison(self, now):
         with self.db() as db:
@@ -299,14 +308,17 @@ class Store:
                                   "(SELECT count(*) FROM purchase_history WHERE alice_pending = 1)").fetchone()[0]
             review = db.execute("""SELECT title FROM alice_shopping_outbox
                                    WHERE needs_review=1 OR attempted_at<=unixepoch()-180 ORDER BY attempted_at""").fetchall()
+            comparing = db.execute("SELECT count(*) FROM alice_comparison_pending").fetchone()[0]
         return {"icloudAt": snapshot[0] if snapshot else None, "aliceEnabled": alice_enabled,
                 "aliceReadAt": read_at, "aliceComparedAt": compared_at, "aliceFailedAt": failed_at,
                 "waitingForICloud": to_icloud, "waitingForAlice": to_alice,
                 "aliceReviewCount": len(review), "aliceReviewTitles": [row[0] for row in review[:3]],
-                "needsAliceComparison": (not snapshot or not baseline or
+                "aliceComparisonCount": comparing,
+                "needsAliceComparison": (comparing > 0 or not snapshot or not baseline or
                                          set(json.loads(snapshot[1])) != set(json.loads(baseline[0])))}
 
-    def reconcile_shopping(self, titles, now, aliases=(), expected_icloud=None, expected_rules=None):
+    def reconcile_shopping(self, titles, now, aliases=(), expected_icloud=None, expected_rules=None, *,
+                           deferred_alice=(), deferred_icloud=()):
         equivalent = {}
         for first, second in aliases:
             equivalent.setdefault(first, set()).add(second)
@@ -337,13 +349,20 @@ class Store:
                     held.update(fragments)
                     review_keys.add(key)
                     db.execute("UPDATE alice_shopping_outbox SET needs_review=1, before_titles=NULL WHERE purchase=?", (key,))
+            delayed_alice = (set(deferred_alice) & alice.keys()) - icloud.keys() - held
+            delayed_icloud = (set(deferred_icloud) & icloud.keys()) - alice.keys() - review_keys
+            db.execute("DELETE FROM alice_comparison_pending")
+            db.executemany("INSERT INTO alice_comparison_pending VALUES (?, ?)",
+                           [("alice", alice[key]) for key in delayed_alice] +
+                           [("icloud", icloud[key]) for key in delayed_icloud])
             waiting = {rules.key(row[0]) for row in db.execute(
                 "SELECT title FROM additions WHERE applied_at IS NULL"
             )}
             to_icloud = 0
             to_alice = 0
             for key, title in alice.items():
-                if key in held or key in seen_alice or contains(key, icloud) or contains(key, outbox) or key in waiting:
+                if (key in held or key in delayed_alice or key in seen_alice
+                        or contains(key, icloud) or contains(key, outbox) or key in waiting):
                     continue
                 item_id = str(uuid.uuid4())
                 db.execute("INSERT INTO additions (request_key, id, title) VALUES (?, ?, ?)",
@@ -353,7 +372,7 @@ class Store:
                 if key not in icloud or key in alice or (key not in review_keys and contains(key, alice, held)):
                     db.execute("DELETE FROM alice_shopping_outbox WHERE purchase = ?", (key,))
             for key, title in icloud.items():
-                if key in seen_icloud or key in outbox or contains(key, alice):
+                if key in delayed_icloud or key in seen_icloud or key in outbox or contains(key, alice):
                     continue
                 db.execute("INSERT INTO alice_shopping_outbox (purchase, title) VALUES (?, ?)", (key, title))
                 to_alice += 1
@@ -373,9 +392,12 @@ class Store:
             state = self.shopping_state(db, now)
             if not state:
                 return None
+            rules = state[4]
+            held = {rules.key(title) for title, in db.execute(
+                "SELECT title FROM alice_comparison_pending WHERE source='icloud'")}
             for key, title in db.execute("SELECT purchase, title FROM alice_shopping_outbox "
                                          "WHERE attempted_at IS NULL ORDER BY rowid"):
-                if key in state[0]:
+                if key in state[0] and key not in held:
                     db.execute("""UPDATE alice_shopping_outbox SET attempted_at=?, before_titles=(
                                   SELECT titles FROM alice_shopping_snapshot WHERE singleton=1)
                                   WHERE purchase=?""", (now, key))

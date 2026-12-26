@@ -142,6 +142,9 @@ final class SyncModel: ObservableObject {
         if let count = status.aliceReviewCount, count > 0 {
             return .warning("Проверить \(count)", help: status.aliceReviewTitles?.joined(separator: "\n"))
         }
+        if let count = status.aliceComparisonCount, count > 0 {
+            return .waiting("Ждёт сравнения \(count)", help: details)
+        }
         if status.waitingForAlice > 0 { return .waiting("В очереди \(status.waitingForAlice)", help: details) }
         if status.needsAliceComparison || status.waitingForICloud > 0 || compared == nil {
             return .waiting("Ждёт сверки", help: details)
