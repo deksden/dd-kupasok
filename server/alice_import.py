@@ -10,7 +10,7 @@ from threading import Thread
 from urllib.error import URLError
 
 from classification import decorated
-from shopping_rules import BUILTIN_RULES, alice_title, literal_purchase_key, purchase_signature
+from shopping_rules import BUILTIN_RULES, literal_purchase_key, purchase_signature
 
 
 LOG = logging.getLogger(__name__)
@@ -251,7 +251,7 @@ async def sync_once(dialog, store, classifier, max_item, max_items, not_sent=())
         _, title = job
         try:
             # Use the pinned transport without its automatic reconnect and replay of text commands.
-            await dialog._send(f"Добавь в список покупок {alice_title(title)}", timeout=16)
+            await dialog._send(f"Добавь в список покупок {store.shopping_rules().alice_add_title(title)}", timeout=16)
         except not_sent:
             store.retry_alice_write(title, sent_at, int(time.time()))
             LOG.warning("Alice shopping write connection unavailable; retry scheduled")

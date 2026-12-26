@@ -35,6 +35,7 @@ QUANTITY = re.compile(r"(?<![\w.])(\d{1,10}(?:\.\d{1,9})?)\s*("
 NOTE = re.compile(r"\s*:\s*|\s+[—–]\s+")
 RESTRICTION = re.compile(r"\b(?:без|не|кроме)\s+[\w-]+")
 FRAGMENT_WORDS = re.compile(r"[\w%]+")
+ALICE_SPLIT_WORD = re.compile(r"\b(?:и|к|с|для)\b", re.IGNORECASE)
 
 
 def alice_title(title):
@@ -124,6 +125,18 @@ class ShoppingRules:
             if key and (key not in purchases or (literal == key and literal_purchase_key(purchases[key]) != key)):
                 purchases[key] = title
         return purchases
+
+    def alice_add_title(self, title):
+        text = alice_title(title)
+        if not ALICE_SPLIT_WORD.search(text):
+            return text
+        literal = literal_purchase_key(title)
+        signature = purchase_signature(title)
+        for alternative, canonical in self.aliases.items():
+            if (canonical == literal and not ALICE_SPLIT_WORD.search(alternative)
+                    and purchase_signature(alternative) == signature):
+                return alternative
+        return text
 
     def group(self, title, groups):
         literal = literal_purchase_key(title)

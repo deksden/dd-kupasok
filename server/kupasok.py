@@ -141,7 +141,8 @@ class Store:
                     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
                     read_at INTEGER,
                     compared_at INTEGER,
-                    failed_at INTEGER
+                    failed_at INTEGER,
+                    verified_aliases TEXT
                 );
                 CREATE TABLE IF NOT EXISTS icloud_shopping_snapshot (
                     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -156,9 +157,6 @@ class Store:
                     attempts INTEGER NOT NULL DEFAULT 0,
                     next_try_at INTEGER,
                     absent_at INTEGER
-                );
-                CREATE TABLE IF NOT EXISTS alice_local_only (
-                    title TEXT PRIMARY KEY
                 );
                 CREATE TABLE IF NOT EXISTS alice_comparison_pending (
                     source TEXT NOT NULL CHECK (source IN ('alice', 'icloud')),
@@ -198,7 +196,15 @@ class Store:
                                        ("next_try_at", "INTEGER"), ("absent_at", "INTEGER")):
                 if column not in outbox_columns:
                     db.execute(f"ALTER TABLE alice_shopping_outbox ADD COLUMN {column} {definition}")
-            self.rekey_alice_outbox(db, self.shopping_rules(db))
+            if "verified_aliases" not in {column[1] for column in db.execute("PRAGMA table_info(alice_sync_status)")}:
+                db.execute("ALTER TABLE alice_sync_status ADD COLUMN verified_aliases TEXT")
+            rules = self.shopping_rules(db)
+            self.rekey_alice_outbox(db, rules)
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='alice_local_only' AND type='table'").fetchone():
+                titles = db.execute("SELECT title FROM alice_local_only").fetchall()
+                db.executemany("INSERT OR IGNORE INTO alice_shopping_outbox (purchase, title) VALUES (?, ?)",
+                               ((rules.key(title), title) for title, in titles))
+                db.execute("DROP TABLE alice_local_only")
 
     @contextmanager
     def db(self):
@@ -262,9 +268,16 @@ class Store:
             raise InvalidRequest("Unknown shopping category")
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
+            previous = self.shopping_rules(db)
             db.execute("INSERT INTO shopping_rules VALUES (1, ?) "
                        "ON CONFLICT(singleton) DO UPDATE SET rules = excluded.rules", (rules.serialized,))
             self.rekey_alice_outbox(db, rules)
+            failed = db.execute("SELECT title FROM alice_shopping_outbox WHERE needs_review=1").fetchall()
+            db.executemany("""UPDATE alice_shopping_outbox SET needs_review=0, attempts=0,
+                              attempted_at=NULL, before_titles=NULL, absent_at=NULL, next_try_at=NULL WHERE title=?""",
+                           ((title,) for title, in failed if previous.alice_add_title(title) != rules.alice_add_title(title)))
+        if self.on_shopping_change:
+            self.on_shopping_change()
         return rules.values
 
     @staticmethod
@@ -277,22 +290,6 @@ class Store:
             db.executemany(f"INSERT OR IGNORE INTO alice_shopping_outbox ({columns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                            ((rules.key(row[1]), *row[1:]) for row in rows))
 
-    def keep_icloud_only(self, title, now):
-        with self.db() as db:
-            db.execute("BEGIN IMMEDIATE")
-            state = self.shopping_state(db, now)
-            if not state or title not in state[5]:
-                return False
-            db.execute("INSERT OR IGNORE INTO alice_local_only VALUES (?)", (title,))
-            rules = state[4]
-            key = rules.key(title)
-            db.execute("DELETE FROM alice_shopping_outbox WHERE purchase=?", (key,))
-            db.executemany("DELETE FROM alice_comparison_pending WHERE source='icloud' AND title=?",
-                           ((pending,) for pending, in db.execute(
-                               "SELECT title FROM alice_comparison_pending WHERE source='icloud'"
-                           ).fetchall() if rules.key(pending) == key))
-            return True
-
     def shopping_state(self, db, now):
         source = db.execute("SELECT items, received_at FROM snapshot WHERE singleton = 1").fetchone()
         if not source or not 0 <= now - source[1] <= SHOPPING_MAX_AGE:
@@ -303,14 +300,12 @@ class Store:
         last_icloud = db.execute("SELECT titles FROM icloud_shopping_snapshot").fetchone()
         last_alice = db.execute("SELECT titles FROM alice_shopping_snapshot").fetchone() if last_icloud else None
         outbox = dict(db.execute("SELECT purchase, title FROM alice_shopping_outbox"))
-        local_only = {rules.key(title) for title, in db.execute("SELECT title FROM alice_local_only")}
         pending = {"icloud": set(), "alice": set()}
         for system, title in db.execute("SELECT source, title FROM alice_comparison_pending"):
             pending[system].add(rules.key(title))
         seen_icloud = set(rules.index(json.loads(last_icloud[0]))) if last_icloud else set()
         seen_alice = set(rules.index(json.loads(last_alice[0]))) if last_alice else set()
-        return (icloud, (seen_icloud - pending["icloud"]) | local_only,
-                seen_alice - pending["alice"], outbox, rules, raw_icloud)
+        return (icloud, seen_icloud - pending["icloud"], seen_alice - pending["alice"], outbox, rules, raw_icloud)
 
     def shopping_comparison(self, now):
         with self.db() as db:
@@ -329,6 +324,12 @@ class Store:
         except sqlite3.Error:
             logging.warning("Could not save Alice poll status")
 
+    @staticmethod
+    def verified_alice_aliases(db, rules):
+        row = db.execute("SELECT verified_aliases FROM alice_sync_status WHERE singleton=1").fetchone()
+        revision, aliases = json.loads(row[0]) if row and row[0] else (None, [])
+        return {tuple(pair) for pair in aliases} if rules.revision == revision else set()
+
     def sync_status(self, alice_enabled):
         with self.db() as db:
             db.execute("BEGIN")
@@ -342,16 +343,22 @@ class Store:
                                   "(SELECT count(*) FROM purchase_history WHERE alice_pending = 1)").fetchone()[0]
             alice = db.execute("SELECT titles FROM alice_shopping_snapshot").fetchone()
             rules = self.shopping_rules(db)
-            present = rules.index(json.loads(alice[0])) if alice else {}
-            local_only = [title for title, in db.execute(
-                """SELECT title FROM alice_shopping_outbox WHERE needs_review=1
-                   UNION SELECT title FROM alice_local_only ORDER BY title"""
-            ) if rules.key(title) not in present]
+            only_icloud, only_alice = [], []
+            if snapshot and alice:
+                icloud, present = rules.index(json.loads(snapshot[1])), rules.index(json.loads(alice[0]))
+                unmatched_icloud, unmatched_alice = icloud.keys() - present.keys(), present.keys() - icloud.keys()
+                for left, right in self.verified_alice_aliases(db, rules):
+                    if left in unmatched_icloud and right in unmatched_alice:
+                        unmatched_icloud.remove(left)
+                        unmatched_alice.remove(right)
+                only_icloud = [icloud[key] for key in sorted(unmatched_icloud)]
+                only_alice = [present[key] for key in sorted(unmatched_alice)]
             comparing = db.execute("SELECT count(*) FROM alice_comparison_pending").fetchone()[0]
         return {"icloudAt": snapshot[0] if snapshot else None, "aliceEnabled": alice_enabled,
                 "aliceReadAt": read_at, "aliceComparedAt": compared_at, "aliceFailedAt": failed_at,
                 "waitingForICloud": to_icloud, "waitingForAlice": to_alice,
-                "aliceLocalOnlyCount": len(local_only), "aliceLocalOnlyTitles": local_only[:3],
+                "aliceDifferenceCount": len(only_icloud) + len(only_alice),
+                "aliceMissingTitles": only_icloud[:5], "icloudMissingTitles": only_alice[:5],
                 "aliceComparisonCount": comparing,
                 "needsAliceComparison": (comparing > 0 or not snapshot or not baseline or
                                          set(json.loads(snapshot[1])) != set(json.loads(baseline[0])))}
@@ -359,9 +366,6 @@ class Store:
     def reconcile_shopping(self, titles, now, aliases=(), expected_icloud=None, expected_rules=None, *,
                            deferred_alice=(), deferred_icloud=()):
         equivalent = {}
-        for first, second in aliases:
-            equivalent.setdefault(first, set()).add(second)
-            equivalent.setdefault(second, set()).add(first)
 
         def contains(key, items, blocked=()):
             return key in items or any(alias in items and alias not in blocked for alias in equivalent.get(key, ()))
@@ -375,6 +379,15 @@ class Store:
             if expected_rules is not None and rules.revision != expected_rules:
                 return None
             alice = rules.index(titles)
+            icloud_only, alice_only = icloud.keys() - alice.keys(), alice.keys() - icloud.keys()
+            verified = set()
+            for left, right in sorted(self.verified_alice_aliases(db, rules)) + sorted(aliases):
+                if left in icloud_only and right in alice_only:
+                    verified.add((left, right))
+                    equivalent[left] = {right}
+                    equivalent[right] = {left}
+                    icloud_only.remove(left)
+                    alice_only.remove(right)
             held = set()
             review_keys = {key for key, in db.execute("SELECT purchase FROM alice_shopping_outbox WHERE needs_review=1")}
             observed = Counter(rules.key(title) for title in titles)
@@ -410,9 +423,6 @@ class Store:
                         db.execute("""UPDATE alice_shopping_outbox
                                       SET attempted_at=NULL, before_titles=NULL, absent_at=NULL, next_try_at=NULL
                                       WHERE purchase=?""", (key,))
-            db.executemany("DELETE FROM alice_local_only WHERE title=?", ((title,) for title, in db.execute(
-                "SELECT title FROM alice_local_only"
-            ).fetchall() if rules.key(title) not in icloud))
             delayed_alice = (set(deferred_alice) & alice.keys()) - icloud.keys() - held
             delayed_icloud = (set(deferred_icloud) & icloud.keys()) - alice.keys() - review_keys
             db.execute("DELETE FROM alice_comparison_pending")
@@ -446,8 +456,11 @@ class Store:
             db.execute("INSERT INTO icloud_shopping_snapshot VALUES (1, ?) "
                        "ON CONFLICT(singleton) DO UPDATE SET titles = excluded.titles",
                        (json.dumps(raw_icloud),))
-            db.execute("INSERT INTO alice_sync_status (singleton, compared_at) VALUES (1, ?) "
-                       "ON CONFLICT(singleton) DO UPDATE SET compared_at = excluded.compared_at", (now,))
+            verified = sorted((left, right) for left, right in verified
+                              if right not in held and left not in review_keys)
+            db.execute("""INSERT INTO alice_sync_status (singleton, compared_at, verified_aliases) VALUES (1, ?, ?)
+                          ON CONFLICT(singleton) DO UPDATE SET compared_at=excluded.compared_at,
+                          verified_aliases=excluded.verified_aliases""", (now, json.dumps([rules.revision, verified])))
             return to_icloud, to_alice
 
     def claim_alice_write(self, now):
@@ -844,7 +857,7 @@ class ManualSync:
                 status = self.store.sync_status(True)
                 pending = status["waitingForICloud"] or status["waitingForAlice"] or status["needsAliceComparison"]
                 if not pending:
-                    self.set_phase("done")
+                    self.set_phase("differences" if status["aliceDifferenceCount"] else "done")
                 elif self.rounds >= 2:
                     self.set_phase("pending")
                 else:

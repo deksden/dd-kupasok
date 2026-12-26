@@ -70,7 +70,7 @@ final class SyncModel: ObservableObject {
                 try await bridge.authorize()
                 let result = try await bridge.requestManualSync()
                 if let status = result.syncStatus { listSyncStatus = status }
-                if result.phase != "done" { manualSyncProblem = result.message }
+                if result.phase != "done" && result.phase != "differences" { manualSyncProblem = result.message }
             } catch {
                 manualSyncProblem = syncErrorMessage(error)
             }
@@ -149,10 +149,14 @@ final class SyncModel: ObservableObject {
         guard let compared, Date().timeIntervalSince(compared) <= 180 else {
             return .warning("Сверка устарела", help: details)
         }
-        if let count = status.aliceLocalOnlyCount, count > 0 {
-            let titles = status.aliceLocalOnlyTitles ?? []
-            let label = count == 1 && titles.count == 1 ? "«\(titles[0])» · только в iCloud" : "\(count) только в iCloud"
-            return .ready(label, help: titles.joined(separator: "\n"))
+        if let count = status.aliceDifferenceCount, count > 0 {
+            let missing = [
+                ("Есть в iCloud", status.aliceMissingTitles ?? []),
+                ("Есть у Алисы", status.icloudMissingTitles ?? [])
+            ].compactMap { source, titles in
+                titles.isEmpty ? nil : "\(source)\n\(titles.joined(separator: "\n"))"
+            }
+            return .warning("Списки различаются (\(count))", help: missing.joined(separator: "\n\n"))
         }
         return .ready("Сверено \(syncDate(compared))", help: details)
     }

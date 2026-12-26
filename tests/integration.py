@@ -78,7 +78,8 @@ class ShoppingFlow(unittest.TestCase):
             first = self.post(path, body, BRIDGE)[1]["syncStatus"]
             self.assertEqual(first, {"icloudAt": 100, "aliceEnabled": True, "aliceReadAt": None,
                                      "aliceComparedAt": None, "aliceFailedAt": None, "waitingForICloud": 0,
-                                     "waitingForAlice": 0, "aliceLocalOnlyCount": 0, "aliceLocalOnlyTitles": [],
+                                     "waitingForAlice": 0, "aliceDifferenceCount": 0,
+                                     "aliceMissingTitles": [], "icloudMissingTitles": [],
                                      "aliceComparisonCount": 0,
                                      "needsAliceComparison": True})
             store.record_alice_poll(101)
@@ -312,7 +313,7 @@ class ShoppingFlow(unittest.TestCase):
         self.assertIsNone(store.claim_alice_write(now + 60))
         self.assertFalse(store.has_active_alice_writes(now + 60))
         status = store.sync_status(True)
-        self.assertEqual(status["aliceLocalOnlyTitles"], ["Хлеб"])
+        self.assertEqual(status["aliceMissingTitles"], ["Хлеб"])
         self.assertEqual(status["waitingForAlice"], 0)
         self.assertEqual(store.read()[0], ["Хлеб", "Молоко"])
 
@@ -342,7 +343,7 @@ class ShoppingFlow(unittest.TestCase):
         dialog._send.assert_awaited_once_with("Добавь в список покупок Закуска к пиву", timeout=16)
         self.assertEqual([item["title"] for item in store.pending()], ["яблоки"])
         status = store.sync_status(True)
-        self.assertEqual(status["aliceLocalOnlyTitles"], ["Закуска к пиву"])
+        self.assertEqual(status["aliceMissingTitles"], ["Закуска к пиву"])
         self.assertEqual(status["waitingForAlice"], 0)
         self.stop()
         self.start()
@@ -350,25 +351,50 @@ class ShoppingFlow(unittest.TestCase):
         self.assertEqual(store.reconcile_shopping(split, int(time.time())), (0, 0))
         self.assertIsNone(store.claim_alice_write(int(time.time())))
         self.assertEqual(store.reconcile_shopping(split + ["закуска к пиву"], int(time.time())), (0, 0))
-        self.assertEqual(store.sync_status(True)["aliceLocalOnlyCount"], 0)
+        self.assertEqual(store.sync_status(True)["aliceMissingTitles"], [])
 
-    def test_kept_icloud_only_and_removed_alice_items_remain_in_their_lists(self):
+    def test_old_exception_is_reconciled_using_an_alice_alias_without_restoring_deletions(self):
         store = self.server.store
         now = int(time.time())
+        rules = store.shopping_rules().values.copy()
+        rules["aliases"] += "\nЗакуска к пиву = Пивная закуска"
+        store.update_shopping_rules(rules)
         store.receive(["Закуска к пиву", "Молоко"], [], now)
         store.reconcile_shopping(["Попкорн солёный", "Просекко", "Молоко"], now)
-        self.assertTrue(store.keep_icloud_only("Закуска к пиву", now))
-        self.assertFalse(store.keep_icloud_only("Просекко", now))
+        with store.db() as db:
+            db.execute("CREATE TABLE alice_local_only (title TEXT PRIMARY KEY)")
+            db.execute("INSERT INTO alice_local_only VALUES ('Закуска к пиву')")
+            db.execute("DELETE FROM alice_shopping_outbox")
         commands = store.pending()
         store.receive(["Закуска к пиву", "Молоко"], [item["id"] for item in commands], now + 1)
-        for checked in (now + 1, now + 2):
-            self.assertEqual(store.reconcile_shopping(["Молоко"], checked), (0, 0))
-            self.assertEqual(store.sync_status(True)["aliceLocalOnlyTitles"], ["Закуска к пиву"])
-            self.assertIsNone(store.claim_alice_write(checked))
+        self.stop()
+        self.start()
+        store = self.server.store
+        dialog = AsyncMock()
+        with patch("alice_import.fetch_list", side_effect=[["Молоко"], ["Молоко", "Пивная закуска"]]):
+            asyncio.run(sync_once(dialog, store, self.server.mobile.classifier, 180, 100))
+        dialog._send.assert_awaited_once_with("Добавь в список покупок пивная закуска", timeout=16)
+        self.assertEqual(store.reconcile_shopping(["Молоко", "Пивная закуска"], now + 3), (0, 0))
         self.assertEqual(store.pending(), [])
-        store.receive(["Молоко"], [], now + 3)
-        store.reconcile_shopping(["Молоко"], now + 3)
-        self.assertEqual(store.sync_status(True)["aliceLocalOnlyCount"], 0)
+        self.assertEqual(store.sync_status(True)["aliceDifferenceCount"], 0)
+
+    def test_manual_sync_distinguishes_empty_queues_from_matching_lists(self):
+        store = self.server.store
+        now = int(time.time())
+        store.receive(["Молоко", "Йогурт вишнёвый"], [], now)
+        store.reconcile_shopping(["Молоко", "Йогурт вишневый", "Сыр"], now)
+        command = store.pending()[0]
+        store.receive(["Молоко", "Йогурт вишнёвый"], [command["id"]], now + 1)
+        manual = self.server.manual_sync
+        request = manual.request(None, True)
+        manual.snapshot_received(True)
+        manual.begin_alice(mac_timeout=0)
+        store.reconcile_shopping(["Молоко", "Йогурт вишневый", "Сыр"], now + 2)
+        manual.finish_alice(request["id"], failed=False)
+        result = manual.request(request["id"], True)
+        self.assertEqual(result["phase"], "differences")
+        self.assertEqual(result["syncStatus"]["icloudMissingTitles"], ["Сыр"])
+        self.assertEqual(result["syncStatus"]["waitingForICloud"], 0)
 
     def test_purchased_typo_is_removed_only_after_model_confirms_the_match(self):
         store = self.server.store
