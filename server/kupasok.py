@@ -18,7 +18,7 @@ import agent_tools
 from classification import CATEGORY_IDS
 import list_sync
 from mobile import Mobile, PREFIX as MOBILE_PREFIX
-from shopping_rules import BUILTIN_RULES, ShoppingRules
+from shopping_rules import BUILTIN_RULES, ShoppingRules, split_fragments
 
 LIST_COMMANDS = {
     "список", "список покупок", "мой список покупок",
@@ -145,7 +145,9 @@ class Store:
                 CREATE TABLE IF NOT EXISTS alice_shopping_outbox (
                     purchase TEXT PRIMARY KEY,
                     title TEXT NOT NULL,
-                    attempted_at INTEGER
+                    attempted_at INTEGER,
+                    before_titles TEXT,
+                    needs_review INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE TABLE IF NOT EXISTS shopping_rules (
                     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -170,6 +172,13 @@ class Store:
                 );
             """)
             list_sync.initialize(db)
+            db.execute("BEGIN IMMEDIATE")
+            outbox_columns = {column[1] for column in db.execute("PRAGMA table_info(alice_shopping_outbox)")}
+            if "before_titles" not in outbox_columns:
+                db.execute("ALTER TABLE alice_shopping_outbox ADD COLUMN before_titles TEXT")
+            if "needs_review" not in outbox_columns:
+                db.execute("ALTER TABLE alice_shopping_outbox ADD COLUMN needs_review INTEGER NOT NULL DEFAULT 0")
+            self.rekey_alice_outbox(db, self.shopping_rules(db))
 
     @contextmanager
     def db(self):
@@ -235,13 +244,17 @@ class Store:
             db.execute("BEGIN IMMEDIATE")
             db.execute("INSERT INTO shopping_rules VALUES (1, ?) "
                        "ON CONFLICT(singleton) DO UPDATE SET rules = excluded.rules", (rules.serialized,))
-            # Preserve the send status when two outstanding entries become aliases.
-            outbox = db.execute("SELECT title, attempted_at FROM alice_shopping_outbox "
-                                "ORDER BY attempted_at IS NULL, rowid").fetchall()
-            db.execute("DELETE FROM alice_shopping_outbox")
-            db.executemany("INSERT OR IGNORE INTO alice_shopping_outbox VALUES (?, ?, ?)",
-                           ((rules.key(title), title, attempt) for title, attempt in outbox))
+            self.rekey_alice_outbox(db, rules)
         return rules.values
+
+    @staticmethod
+    def rekey_alice_outbox(db, rules):
+        rows = db.execute("SELECT purchase, title, attempted_at, before_titles, needs_review "
+                          "FROM alice_shopping_outbox ORDER BY needs_review DESC, attempted_at IS NULL, rowid").fetchall()
+        if any(rules.key(row[1]) != row[0] for row in rows):
+            db.execute("DELETE FROM alice_shopping_outbox")
+            db.executemany("INSERT OR IGNORE INTO alice_shopping_outbox VALUES (?, ?, ?, ?, ?)",
+                           ((rules.key(row[1]), *row[1:]) for row in rows))
 
     def shopping_state(self, db, now):
         source = db.execute("SELECT items, received_at FROM snapshot WHERE singleton = 1").fetchone()
@@ -284,9 +297,12 @@ class Store:
             to_icloud = db.execute("SELECT count(*) FROM additions WHERE applied_at IS NULL").fetchone()[0]
             to_alice = db.execute("SELECT (SELECT count(*) FROM alice_shopping_outbox) + "
                                   "(SELECT count(*) FROM purchase_history WHERE alice_pending = 1)").fetchone()[0]
+            review = db.execute("""SELECT title FROM alice_shopping_outbox
+                                   WHERE needs_review=1 OR attempted_at<=unixepoch()-180 ORDER BY attempted_at""").fetchall()
         return {"icloudAt": snapshot[0] if snapshot else None, "aliceEnabled": alice_enabled,
                 "aliceReadAt": read_at, "aliceComparedAt": compared_at, "aliceFailedAt": failed_at,
                 "waitingForICloud": to_icloud, "waitingForAlice": to_alice,
+                "aliceReviewCount": len(review), "aliceReviewTitles": [row[0] for row in review[:3]],
                 "needsAliceComparison": (not snapshot or not baseline or
                                          set(json.loads(snapshot[1])) != set(json.loads(baseline[0])))}
 
@@ -296,8 +312,8 @@ class Store:
             equivalent.setdefault(first, set()).add(second)
             equivalent.setdefault(second, set()).add(first)
 
-        def contains(key, items):
-            return key in items or any(alias in items for alias in equivalent.get(key, ()))
+        def contains(key, items, blocked=()):
+            return key in items or any(alias in items and alias not in blocked for alias in equivalent.get(key, ()))
 
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -308,20 +324,33 @@ class Store:
             if expected_rules is not None and rules.revision != expected_rules:
                 return None
             alice = rules.index(titles)
+            held = set()
+            review_keys = {key for key, in db.execute("SELECT purchase FROM alice_shopping_outbox WHERE needs_review=1")}
+            checks = db.execute("SELECT purchase, title, before_titles FROM alice_shopping_outbox "
+                                "WHERE before_titles IS NOT NULL").fetchall()
+            for key, title, before in checks:
+                if key not in icloud or key in alice:
+                    continue
+                added = alice.keys() - rules.index(json.loads(before)).keys()
+                fragments = split_fragments(title, (alice[item] for item in added), rules)
+                if fragments:
+                    held.update(fragments)
+                    review_keys.add(key)
+                    db.execute("UPDATE alice_shopping_outbox SET needs_review=1, before_titles=NULL WHERE purchase=?", (key,))
             waiting = {rules.key(row[0]) for row in db.execute(
                 "SELECT title FROM additions WHERE applied_at IS NULL"
             )}
             to_icloud = 0
             to_alice = 0
             for key, title in alice.items():
-                if key in seen_alice or contains(key, icloud) or contains(key, outbox) or key in waiting:
+                if key in held or key in seen_alice or contains(key, icloud) or contains(key, outbox) or key in waiting:
                     continue
                 item_id = str(uuid.uuid4())
                 db.execute("INSERT INTO additions (request_key, id, title) VALUES (?, ?, ?)",
                            (ALICE_IMPORT_PREFIX + item_id, item_id, title))
                 to_icloud += 1
             for key in outbox:
-                if key not in icloud or contains(key, alice):
+                if key not in icloud or key in alice or (key not in review_keys and contains(key, alice, held)):
                     db.execute("DELETE FROM alice_shopping_outbox WHERE purchase = ?", (key,))
             for key, title in icloud.items():
                 if key in seen_icloud or key in outbox or contains(key, alice):
@@ -347,13 +376,15 @@ class Store:
             for key, title in db.execute("SELECT purchase, title FROM alice_shopping_outbox "
                                          "WHERE attempted_at IS NULL ORDER BY rowid"):
                 if key in state[0]:
-                    db.execute("UPDATE alice_shopping_outbox SET attempted_at = ? WHERE purchase = ?", (now, key))
+                    db.execute("""UPDATE alice_shopping_outbox SET attempted_at=?, before_titles=(
+                                  SELECT titles FROM alice_shopping_snapshot WHERE singleton=1)
+                                  WHERE purchase=?""", (now, key))
                     return key, title
             return None
 
     def retry_alice_write(self, key):
         with self.db() as db:
-            db.execute("UPDATE alice_shopping_outbox SET attempted_at = NULL WHERE purchase = ?", (key,))
+            db.execute("UPDATE alice_shopping_outbox SET attempted_at=NULL, before_titles=NULL WHERE purchase=?", (key,))
 
     def read(self):
         with self.db() as db:
@@ -692,6 +723,9 @@ class ManualSync:
                 pending = status["waitingForICloud"] or status["waitingForAlice"] or status["needsAliceComparison"]
                 if not pending:
                     self.set_phase("done")
+                elif (status["aliceReviewCount"] == status["waitingForAlice"] > 0 and not status["waitingForICloud"]
+                      and not status["needsAliceComparison"]):
+                    self.set_phase("aliceReview")
                 elif self.rounds >= 2:
                     self.set_phase("pending")
                 else:
@@ -839,7 +873,8 @@ class KupasokServer(ThreadingHTTPServer):
 
 
 def make_server(address, db_path, bridge_token, client_id="", owner="", verifier=yandex_verified,
-                openrouter_key="", mobile_model="perplexity/pplx-decider-v1.3:free", *, agent_token=""):
+                openrouter_key="", mobile_model="perplexity/pplx-decider-v1.3:free", *, agent_token="",
+                cpa_url="", cpa_key=""):
     if len(bridge_token) < 32 or (client_id and not owner):
         raise ValueError("Set a bridge token and configure an owner for OAuth")
     store = Store(db_path)
@@ -852,7 +887,7 @@ def make_server(address, db_path, bridge_token, client_id="", owner="", verifier
     server.verify = verifier
     server.manual_sync = ManualSync(store)
     try:
-        server.mobile = Mobile(store, bridge_token, openrouter_key, mobile_model,
+        server.mobile = Mobile(store, bridge_token, openrouter_key, mobile_model, cpa_url=cpa_url, cpa_key=cpa_key,
                                manual_sync=lambda request_id: server.manual_sync.request(request_id, server.alice_enabled))
     except Exception:
         server.server_close()
@@ -865,11 +900,14 @@ if __name__ == "__main__":
     credentials = Path(os.environ["CREDENTIALS_DIRECTORY"])
     token = (credentials / "bridge-token").read_text().strip()
     agent_credential = credentials / "agent-token"
+    cpa_credential = credentials / "cpa-inference-key"
     with make_server(
         ("127.0.0.1", 8795), Path(os.environ["STATE_DIRECTORY"]) / "kupasok.sqlite3",
         token, os.environ.get("KUPASOK_YANDEX_CLIENT_ID", ""), os.environ.get("KUPASOK_OWNER", ""),
         openrouter_key=os.environ.get("OPENROUTER_API_KEY", ""),
         mobile_model=os.environ.get("KUPASOK_MOBILE_MODEL", "perplexity/pplx-decider-v1.3:free"),
+        cpa_url=os.environ.get("KUPASOK_CPA_BASE_URL", ""),
+        cpa_key=cpa_credential.read_text().strip() if cpa_credential.is_file() else "",
         agent_token=agent_credential.read_text().strip() if agent_credential.is_file() else "",
     ) as server:
         alice_credential = credentials / "alice-shopping"

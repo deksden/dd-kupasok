@@ -15,9 +15,9 @@ from urllib.request import Request, urlopen
 
 from alice_import import UnrecognizedList, clean_alice_duplicates, clear_bought_from_alice, find_aliases, parse_list, sync_once
 from kupasok import FRESH_FOR, LOCAL_TIME, make_server
-from classification import decorated
+from classification import Classifier, decorated
 from mobile import ATTEMPT_WINDOW, CODE_ALPHABET, MAX_FAILED_ATTEMPTS
-from shopping_rules import BUILTIN_RULES
+from shopping_rules import BUILTIN_RULES, literal_purchase_key
 
 BRIDGE = "test-bridge-token-" * 3
 OWNER = "sample-owner-token"
@@ -78,7 +78,8 @@ class ShoppingFlow(unittest.TestCase):
             first = self.post(path, body, BRIDGE)[1]["syncStatus"]
             self.assertEqual(first, {"icloudAt": 100, "aliceEnabled": True, "aliceReadAt": None,
                                      "aliceComparedAt": None, "aliceFailedAt": None, "waitingForICloud": 0,
-                                     "waitingForAlice": 0, "needsAliceComparison": True})
+                                     "waitingForAlice": 0, "aliceReviewCount": 0, "aliceReviewTitles": [],
+                                     "needsAliceComparison": True})
             store.record_alice_poll(101)
             self.assertEqual(store.reconcile_shopping(["Сыр"], 102), (1, 1))
 
@@ -293,6 +294,84 @@ class ShoppingFlow(unittest.TestCase):
         self.assertEqual([item["title"] for item in store.pending()], ["молоко"])
         self.assertEqual(store.shopping_comparison(int(time.time()))[3], {})
 
+    def test_alice_split_goes_to_review_and_unrelated_entries_are_imported(self):
+        store = self.server.store
+        store.receive(["Закуска к пиву"], [], int(time.time()))
+        dialog = AsyncMock()
+        split = ["закуска", "пиву", "яблоки"]
+        with patch("alice_import.fetch_list", side_effect=[[], split]):
+            asyncio.run(sync_once(dialog, store, self.server.mobile.classifier, 180, 100))
+        dialog._send.assert_awaited_once_with("Добавь в список покупок Закуска к пиву", timeout=16)
+        self.assertEqual([item["title"] for item in store.pending()], ["яблоки"])
+        self.assertEqual(store.sync_status(True)["aliceReviewTitles"], ["Закуска к пиву"])
+        self.stop()
+        self.start()
+        store = self.server.store
+        self.assertEqual(store.reconcile_shopping(split, int(time.time())), (0, 0))
+        self.assertIsNone(store.claim_alice_write(int(time.time())))
+        self.assertEqual(store.reconcile_shopping(split + ["закуска к пиву"], int(time.time())), (0, 0))
+        self.assertEqual(store.sync_status(True)["aliceReviewCount"], 0)
+
+    def test_purchased_typo_is_removed_only_after_model_confirms_the_match(self):
+        store = self.server.store
+        classifier = self.server.mobile.classifier
+        classifier.key = "fixture"
+        bought = {"id": "a" * 64, "localID": "a" * 64, "title": "Попкорн соленный", "purchasedAt": 55}
+        store.receive([], [], 50, ([], []))
+        store.receive([], [], 60, ([], [bought]))
+        dialog = AsyncMock()
+        titles = ["попкорн соленый", "хлеб"]
+        with patch.object(classifier, "match_purchases", side_effect=URLError("offline")):
+            asyncio.run(clear_bought_from_alice(dialog, store, titles, 180, 100, classifier=classifier))
+        dialog._send.assert_not_awaited()
+        self.assertEqual(len(store.pending_alice_purchases()), 1)
+        with (patch.object(classifier, "match_purchases", return_value=(0,)) as decision,
+              patch("alice_import.fetch_list", return_value=["хлеб"])):
+            remaining = asyncio.run(clear_bought_from_alice(dialog, store, titles, 180, 100, classifier=classifier))
+        self.assertEqual(decision.call_args.args[-1], 0.98)
+        self.assertEqual(remaining, ["хлеб"])
+        dialog._send.assert_awaited_once_with("Удали из списка покупок попкорн соленый", timeout=16)
+        self.assertEqual(store.pending_alice_purchases(), [])
+
+    def test_shopping_normalization_keeps_amounts_and_dosages_distinct(self):
+        self.assertEqual(literal_purchase_key("Молоко, 1,5 л"), literal_purchase_key("молоко 1500мл."))
+        self.assertEqual(literal_purchase_key("Перец три штуки"), literal_purchase_key("перец 3 шт."))
+        self.assertEqual(literal_purchase_key("Фарш 0,5 кг"), literal_purchase_key("фарш 500гр"))
+        self.assertNotEqual(literal_purchase_key("Молоко 1 л"), literal_purchase_key("молоко 2 л"))
+        self.assertNotEqual(literal_purchase_key("Творог 5%"), literal_purchase_key("творог 9 %"))
+
+    def test_cpa_hub_uses_managed_auto_and_converts_value_questions(self):
+        classifier = Classifier(self.server.store, "old-direct-token", "fixture/default",
+                                cpa_url="https://gateway.example/v1", cpa_key="fixture-hub-token")
+        self.addCleanup(classifier.close)
+        self.assertEqual(classifier.model_chain(), ("auto",))
+        self.assertTrue(classifier.settings({})[1]["managedByHub"])
+        self.assertEqual(classifier.settings({"model": "fixture/other"})[0], 409)
+        with patch("classification.build_opener") as opener:
+            opener.return_value.open.return_value.__enter__.return_value.read.return_value = b'{"answers":{}}'
+            classifier.openrouter("extractions", {"state": "Вода 2 л", "fields": {"x": {"type": "text"}}}, "auto")
+            request = opener.return_value.open.call_args.args[0]
+        self.assertEqual(request.full_url, "https://gateway.example/v1/decisions")
+        self.assertEqual(request.headers["Authorization"], "Bearer fixture-hub-token")
+        self.assertEqual(json.loads(request.data), {"model": "auto", "state": "Вода 2 л",
+                                                   "questions": {"x": {"type": "extract_text"}}})
+
+    def test_cpa_text_fallback_accepts_only_literal_extraction(self):
+        classifier = Classifier(self.server.store, "", "fixture/default",
+                                cpa_url="https://gateway.example/v1", cpa_key="fixture-hub-token")
+        self.addCleanup(classifier.close)
+        capability = HTTPError("", 400, "capability not supported", None, None)
+        extracted = {"quantity": {"value": "весом две пачки", "confidence": 0.99},
+                     "note": {"value": "изобретённый текст", "confidence": 0.99}}
+        completion = {"choices": [{"message": {"content": json.dumps(extracted)}}]}
+        payload = {"state": "Печенье весом две пачки", "fields": {"quantity": {"type": "text"}, "note": {"type": "text"}}}
+        with patch.object(classifier, "model_request", side_effect=[capability, completion]) as request:
+            result = classifier.openrouter("extractions", payload, "auto")
+        self.assertEqual(set(result["answers"]), {"quantity"})
+        self.assertEqual(result["answers"]["quantity"]["span"], [8, len(payload["state"])])
+        self.assertEqual([entry.args[0] for entry in request.call_args_list],
+                         ["https://gateway.example/v1/decisions", "https://gateway.example/v1/chat/completions"])
+
     def test_decision_model_skips_high_confidence_alias_with_matching_amount(self):
         classifier = self.server.mobile.classifier
         classifier.key = "test-key"
@@ -307,7 +386,7 @@ class ShoppingFlow(unittest.TestCase):
             self.assertEqual(decide.call_args.args[-1], classifier.selected_model())
         self.assertEqual(aliases, {("картофель", "картошка")})
         self.assertEqual(self.server.store.reconcile_shopping(list(alice.values()), 10, aliases), (1, 1))
-        self.assertEqual(self.server.store.claim_alice_write(10), ("молоко 2 л", "молоко 2 л"))
+        self.assertEqual(self.server.store.claim_alice_write(10), ("молоко 2000 мл", "молоко 2 л"))
         self.assertEqual([item["title"] for item in self.server.store.pending()], ["молоко 1 л"])
         with patch.object(classifier, "openrouter", return_value={"answers": {"match": {
             "choice": "same", "probabilities": {"same": 0.89},

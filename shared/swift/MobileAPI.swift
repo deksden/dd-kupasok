@@ -8,6 +8,8 @@ struct ListSyncStatus: Decodable, Sendable {
     let aliceFailedAt: TimeInterval?
     let waitingForICloud: Int
     let waitingForAlice: Int
+    let aliceReviewCount: Int?
+    let aliceReviewTitles: [String]?
     let needsAliceComparison: Bool
 }
 
@@ -25,6 +27,7 @@ struct MobileAPI: Sendable {
             case "waitingForMac": "Обмен с iCloud ждёт Купасок на Mac."
             case "aliceUnavailable": "Список Алисы ещё не подключён."
             case "aliceError": "Не удалось синхронизировать список Алисы."
+            case "aliceReview": "Сверка завершилась. Некоторые строки в списке Алисы требуют проверки."
             case "pending", "icloud", "ready", "running", "apply": "Обмен ещё не завершён. Проверьте список чуть позже."
             default: "Синхронизация прервана. Попробуйте ещё раз."
             }

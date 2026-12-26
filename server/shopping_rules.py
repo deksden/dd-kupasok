@@ -1,3 +1,5 @@
+from collections import Counter
+from decimal import Decimal
 import hashlib
 import json
 import re
@@ -15,10 +17,24 @@ NUMBERS = dict(zip(
     map(str, range(1, 21)),
 ))
 NUMBERS.update(одна="1", одну="1", две="2")
-UNITS = {"бутылка": "бут", "бутылки": "бут", "бутылок": "бут", "штука": "шт", "штуки": "шт", "штук": "шт"}
+UNIT_FORMS = {
+    "г": (1, "г"), "гр": (1, "г"), "грамм": (1, "г"), "грамма": (1, "г"), "граммов": (1, "г"),
+    "кг": (1000, "г"), "килограмм": (1000, "г"), "килограмма": (1000, "г"), "килограммов": (1000, "г"),
+    "мл": (1, "мл"), "л": (1000, "мл"), "литр": (1000, "мл"), "литра": (1000, "мл"), "литров": (1000, "мл"),
+    "бут": (1, "бут"), "бутылка": (1, "бут"), "бутылки": (1, "бут"), "бутылок": (1, "бут"),
+    "шт": (1, "шт"), "штука": (1, "шт"), "штуки": (1, "шт"), "штук": (1, "шт"),
+    "пач": (1, "пачки"), "пачка": (1, "пачки"), "пачки": (1, "пачки"), "пачек": (1, "пачки"),
+    "уп": (1, "уп"), "упаковка": (1, "уп"), "упаковки": (1, "уп"), "упаковок": (1, "уп"),
+    "%": (1, "%"),
+}
 DECIMAL_COMMA = re.compile(r"(?<=\d),(?=\d)")
 SEPARATORS = re.compile(r"[,;:]")
 DIGITS = re.compile(r"\d+(?:\.\d+)?")
+QUANTITY = re.compile(r"(?<![\w.])(\d{1,10}(?:\.\d{1,9})?)\s*("
+                      + "|".join(sorted(UNIT_FORMS, key=len, reverse=True)) + r")(?![\w])(?:\.(?!\d))?")
+NOTE = re.compile(r"\s*:\s*|\s+[—–]\s+")
+RESTRICTION = re.compile(r"\b(?:без|не|кроме)\s+[\w-]+")
+FRAGMENT_WORDS = re.compile(r"[\w%]+")
 
 
 def alice_title(title):
@@ -26,8 +42,38 @@ def alice_title(title):
 
 
 def literal_purchase_key(title):
-    words = alice_title(unicodedata.normalize("NFC", title)).lower().replace("ё", "е").split()
-    return " ".join(NUMBERS.get(word, UNITS.get(word, word)) for word in words)
+    words = alice_title(unicodedata.normalize("NFC", title)).casefold().replace("ё", "е").split()
+    normalized = " ".join(NUMBERS.get(word, word) for word in words)
+
+    def quantity(match):
+        amount, unit = match.groups()
+        factor, canonical_unit = UNIT_FORMS[unit]
+        return f"{(Decimal(amount) * factor).normalize():f} {canonical_unit}"
+
+    return QUANTITY.sub(quantity, normalized)
+
+
+def purchase_signature(title):
+    key = literal_purchase_key(title)
+    note = NOTE.split(title, maxsplit=1)
+    return (tuple(DIGITS.findall(key)), tuple(QUANTITY.findall(key)), tuple(RESTRICTION.findall(key)),
+            literal_purchase_key(note[1]) if len(note) == 2 else "")
+
+
+def split_fragments(original, additions, rules):
+    words = FRAGMENT_WORDS.findall(rules.key(original))
+    expected = Counter(words)
+    candidates = {}
+    for title in additions:
+        key = rules.key(title)
+        fragment = Counter(FRAGMENT_WORDS.findall(key))
+        if fragment and fragment < expected:
+            candidates[key] = fragment
+    combined = sum(candidates.values(), Counter())
+    remainder = expected - combined
+    if len(candidates) >= 2 and combined <= expected and all(word in {"к", "для", "и", "с"} for word in remainder):
+        return set(candidates)
+    return set()
 
 
 def pairs(text):

@@ -30,7 +30,7 @@ class PairingLimited(Exception):
 
 
 class Mobile:
-    def __init__(self, store, bridge_token, openrouter_key, model, *, manual_sync):
+    def __init__(self, store, bridge_token, openrouter_key, model, *, manual_sync, cpa_url="", cpa_key=""):
         self.store = store
         self.manual_sync = manual_sync
         self.pairing_key = bridge_token.encode()
@@ -48,7 +48,7 @@ class Mobile:
                     occurred_at INTEGER NOT NULL
                 );
             """)
-        self.classifier = Classifier(store, openrouter_key, model)
+        self.classifier = Classifier(store, openrouter_key, model, cpa_url=cpa_url, cpa_key=cpa_key)
 
     def code_digest(self, code):
         return hmac.new(self.pairing_key, code.encode("ascii"), hashlib.sha256).hexdigest()

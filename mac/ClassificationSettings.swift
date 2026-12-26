@@ -17,6 +17,7 @@ struct ClassificationSettings: Decodable {
     let models: [Model]
     let fallbackModels: [String]?
     let catalogUnavailable: Bool
+    let managedByHub: Bool?
 }
 
 struct ClassificationSettingsView: View {
@@ -56,7 +57,13 @@ struct ClassificationSettingsView: View {
                 Button("Правила покупок…") { showingRules = true }
             }
             if let settings {
-                settingsForm(settings)
+                if settings.managedByHub == true {
+                    Text("Основную и резервные модели выбирает CPA Hub.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                } else {
+                    settingsForm(settings)
+                }
             } else if error == nil {
                 ProgressView("Загрузка настроек…")
             }

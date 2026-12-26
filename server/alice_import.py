@@ -9,7 +9,7 @@ from threading import Thread
 from urllib.error import URLError
 
 from classification import decorated
-from shopping_rules import BUILTIN_RULES, DIGITS, alice_title, literal_purchase_key
+from shopping_rules import BUILTIN_RULES, alice_title, literal_purchase_key, purchase_signature
 
 
 LOG = logging.getLogger(__name__)
@@ -38,13 +38,13 @@ def find_aliases(classifier, alice, icloud, seen_alice, seen_icloud, outbox, rul
         return set()
     titles = alice | local
     groups = {key: decorated(title, rules)["groupID"] for key, title in titles.items()}
-    numerals = {key: DIGITS.findall(key) for key in groups}
+    signatures = {key: purchase_signature(title) for key, title in titles.items()}
     candidates = {}
     for target, changed in ((local, new_alice), (alice, new_icloud)):
         for key in changed - target.keys():
             matches = []
             for other in target:
-                if numerals[key] != numerals[other]:
+                if signatures[key] != signatures[other]:
                     continue
                 similarity = SequenceMatcher(None, key, other, autojunk=False).ratio()
                 if similarity >= 0.55 or groups[key] == groups[other] != "unknown":
@@ -52,15 +52,13 @@ def find_aliases(classifier, alice, icloud, seen_alice, seen_icloud, outbox, rul
             for similarity, other in sorted(matches, reverse=True)[:3]:
                 pair = tuple(sorted((key, other)))
                 candidates[pair] = similarity
-    aliases = set()
-    for first, second in sorted(candidates, key=candidates.get, reverse=True)[:16]:
-        try:
-            if classifier.same_purchase(titles[first], titles[second], model, rules.model_guidance):
-                aliases.add((first, second))
-        except (URLError, OSError, ValueError, KeyError, TypeError, AttributeError):
-            LOG.warning("Shopping comparison model unavailable")
-            break
-    return aliases
+    ordered = sorted(candidates, key=lambda pair: (-candidates[pair], pair))[:16]
+    pairs = tuple((titles[first], titles[second]) for first, second in ordered)
+    try:
+        return {ordered[index] for index in classifier.match_purchases(pairs, model, rules.model_guidance)}
+    except (URLError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        LOG.warning("Shopping comparison model unavailable")
+        return set()
 
 
 def parse_list(text, max_item, max_items):
@@ -127,16 +125,41 @@ async def clean_alice_duplicates(dialog, store, classifier, titles, max_item, ma
     return titles
 
 
-async def clear_bought_from_alice(dialog, store, titles, max_item, max_items):
+def possible_purchase_matches(title, others, rules):
+    key = rules.key(title)
+    signature = purchase_signature(title)
+    return [other for other in rules.index(others).values()
+            if purchase_signature(other) == signature
+            and (sorted(key.split()) == sorted(rules.key(other).split())
+                 or SequenceMatcher(None, key, rules.key(other), autojunk=False).ratio() >= 0.80)]
+
+
+async def clear_bought_from_alice(dialog, store, titles, max_item, max_items, *, classifier=None):
     rules = store.shopping_rules()
-    opened, _, _ = store.read()
-    still_needed = rules.index(opened)
     changes = 0
     for item_id, title, purchased_at in store.pending_alice_purchases():
         key = rules.key(title)
         while changes < 5:
+            opened, _, _ = store.read()
+            if key in rules.index(opened):
+                store.finish_alice_purchase(item_id, purchased_at)
+                break
             matches = [item for item in titles if rules.key(item) == key]
-            if key in still_needed or not matches:
+            if not matches and classifier and classifier.key:
+                candidates = possible_purchase_matches(title, titles, rules)
+                if len(candidates) > 1:
+                    break
+                if candidates:
+                    try:
+                        verified = await asyncio.to_thread(
+                            classifier.match_purchases, tuple((title, candidate) for candidate in candidates),
+                            classifier.model_chain(), rules.model_guidance, 0.98)
+                    except (URLError, OSError, ValueError, KeyError, TypeError, AttributeError):
+                        LOG.warning("Alice purchase comparison unavailable")
+                        break
+                    keys = {rules.key(candidates[index]) for index in verified}
+                    matches = [item for item in titles if rules.key(item) in keys]
+            if not matches:
                 store.finish_alice_purchase(item_id, purchased_at)
                 break
             target = next((item for item in matches if ALICE_SINGLE_ITEM.fullmatch(item)
@@ -144,7 +167,12 @@ async def clear_bought_from_alice(dialog, store, titles, max_item, max_items):
             if target is None:
                 break
             # A fresh check also cancels work if the item was unchecked while the list was being read.
-            if (item_id, title, purchased_at) not in store.pending_alice_purchases():
+            opened, _, _ = store.read()
+            if ((item_id, title, purchased_at) not in store.pending_alice_purchases()
+                    or store.shopping_rules().revision != rules.revision):
+                break
+            if possible_purchase_matches(title, opened, rules) or possible_purchase_matches(target, opened, rules):
+                store.finish_alice_purchase(item_id, purchased_at)
                 break
             try:
                 await dialog._send(f"Удали из списка покупок {target}", timeout=16)
@@ -152,7 +180,8 @@ async def clear_bought_from_alice(dialog, store, titles, max_item, max_items):
                 LOG.warning("Alice purchased item removal not acknowledged (%s)", type(error).__name__)
             changes += 1
             fresh = await fetch_list(dialog, max_item, max_items)
-            remaining = sum(rules.key(item) == key for item in fresh)
+            target_key = rules.key(target)
+            remaining = sum(rules.key(item) == target_key for item in fresh)
             titles = fresh
             if remaining == 0:
                 store.finish_alice_purchase(item_id, purchased_at)
@@ -170,7 +199,7 @@ async def sync_once(dialog, store, classifier, max_item, max_items, not_sent=())
         store.record_alice_poll(int(time.time()))
         if clean:
             titles = await clean_alice_duplicates(dialog, store, classifier, titles, max_item, max_items)
-            titles = await clear_bought_from_alice(dialog, store, titles, max_item, max_items)
+            titles = await clear_bought_from_alice(dialog, store, titles, max_item, max_items, classifier=classifier)
         state = store.shopping_comparison(int(time.time()))
         if not state:
             return len(titles), None
@@ -219,8 +248,10 @@ async def poll(credential, store, classifier, max_item, max_items, manual_sync):
             request_id = await asyncio.to_thread(manual_sync.begin_alice)
             draining = False
             try:
-                if not healthy and not await session.login_token(token):
-                    raise PermissionError()
+                if not healthy:
+                    http.cookie_jar.clear()
+                    if not await session.login_token(token):
+                        raise PermissionError()
                 pending_before = len(store.pending_alice_purchases())
                 count, incoming, outgoing = await sync_once(dialog, store, classifier, max_item, max_items,
                                                             not_sent=(ClientConnectorError,))
