@@ -8,8 +8,8 @@ struct ListSyncStatus: Decodable, Sendable {
     let aliceFailedAt: TimeInterval?
     let waitingForICloud: Int
     let waitingForAlice: Int
-    let aliceReviewCount: Int?
-    let aliceReviewTitles: [String]?
+    let aliceLocalOnlyCount: Int?
+    let aliceLocalOnlyTitles: [String]?
     let aliceComparisonCount: Int?
     let needsAliceComparison: Bool
 }
@@ -24,12 +24,18 @@ struct MobileAPI: Sendable {
 
         var message: String {
             switch phase {
+            case "done" where (syncStatus?.aliceLocalOnlyCount ?? 0) > 0:
+                if syncStatus?.aliceLocalOnlyCount == 1, let title = syncStatus?.aliceLocalOnlyTitles?.first {
+                    "Списки сверены. Покупка «\(title)» осталась только в iCloud."
+                } else {
+                    "Списки сверены. Часть покупок осталась только в iCloud."
+                }
             case "done": "Списки сверены"
             case "waitingForMac": "Обмен с iCloud ждёт Купасок на Mac."
             case "aliceUnavailable": "Список Алисы ещё не подключён."
             case "aliceError": "Не удалось синхронизировать список Алисы."
-            case "aliceReview": "Сверка завершилась. Некоторые строки в списке Алисы требуют проверки."
-            case "pending", "icloud", "ready", "running", "apply": "Обмен ещё не завершён. Проверьте список чуть позже."
+            case "aliceReview": "Сверка завершилась. Некоторые покупки остались в исходном списке."
+            case "pending", "icloud", "ready", "running", "apply": "Обмен продолжается в фоне."
             default: "Синхронизация прервана. Попробуйте ещё раз."
             }
         }

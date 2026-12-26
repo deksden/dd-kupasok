@@ -139,9 +139,6 @@ final class SyncModel: ObservableObject {
         if status.aliceFailedAt != nil { return .warning("Ошибка обмена", help: details) }
         guard let read else { return .waiting("Ждёт первого опроса") }
         if Date().timeIntervalSince(read) > 180 { return .warning("Давно не обновлялась", help: details) }
-        if let count = status.aliceReviewCount, count > 0 {
-            return .warning("Проверить \(count)", help: status.aliceReviewTitles?.joined(separator: "\n"))
-        }
         if let count = status.aliceComparisonCount, count > 0 {
             return .waiting("Ждёт сравнения \(count)", help: details)
         }
@@ -151,6 +148,11 @@ final class SyncModel: ObservableObject {
         }
         guard let compared, Date().timeIntervalSince(compared) <= 180 else {
             return .warning("Сверка устарела", help: details)
+        }
+        if let count = status.aliceLocalOnlyCount, count > 0 {
+            let titles = status.aliceLocalOnlyTitles ?? []
+            let label = count == 1 && titles.count == 1 ? "«\(titles[0])» · только в iCloud" : "\(count) только в iCloud"
+            return .ready(label, help: titles.joined(separator: "\n"))
         }
         return .ready("Сверено \(syncDate(compared))", help: details)
     }

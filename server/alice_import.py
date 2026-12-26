@@ -226,7 +226,11 @@ async def sync_once(dialog, store, classifier, max_item, max_items, not_sent=())
         titles = await fetch_list(dialog, max_item, max_items)
         store.record_alice_poll(int(time.time()))
         if clean:
-            titles = await clean_alice_duplicates(dialog, store, classifier, titles, max_item, max_items)
+            try:
+                titles = await clean_alice_duplicates(dialog, store, classifier, titles, max_item, max_items)
+            except Exception as error:
+                LOG.warning("Alice duplicate cleanup postponed (%s)", type(error).__name__)
+                titles = await fetch_list(dialog, max_item, max_items)
             titles = await clear_bought_from_alice(dialog, store, titles, max_item, max_items, classifier=classifier)
         state = store.shopping_comparison(int(time.time()))
         if not state:
@@ -241,15 +245,17 @@ async def sync_once(dialog, store, classifier, max_item, max_items, not_sent=())
     count, queued = await reconcile(clean=True)
     incoming, outgoing = queued or (0, 0)
     for _ in range(5):
-        if queued is None or not (job := store.claim_alice_write(int(time.time()))):
+        sent_at = int(time.time())
+        if queued is None or not (job := store.claim_alice_write(sent_at)):
             break
-        key, title = job
+        _, title = job
         try:
             # Use the pinned transport without its automatic reconnect and replay of text commands.
             await dialog._send(f"Добавь в список покупок {alice_title(title)}", timeout=16)
         except not_sent:
-            store.retry_alice_write(key)
-            raise
+            store.retry_alice_write(title, sent_at, int(time.time()))
+            LOG.warning("Alice shopping write connection unavailable; retry scheduled")
+            continue
         except Exception as error:
             LOG.warning("Alice shopping write not acknowledged (%s)", type(error).__name__)
         count, queued = await reconcile()
@@ -284,8 +290,11 @@ async def poll(credential, store, classifier, max_item, max_items, manual_sync):
                 pending_before = len(store.pending_alice_purchases())
                 count, incoming, outgoing = await sync_once(dialog, store, classifier, max_item, max_items,
                                                             not_sent=(ClientConnectorError,))
+                if incoming:
+                    manual_sync.wake_mac()
                 manual_sync.finish_alice(request_id, failed=False)
-                draining = 0 < len(store.pending_alice_purchases()) < pending_before
+                draining = (0 < len(store.pending_alice_purchases()) < pending_before
+                            or store.has_active_alice_writes(int(time.time())))
                 if not healthy or incoming or outgoing:
                     LOG.info("Alice shopping sync read %d items, queued %d for iCloud and %d for Alice",
                              count, incoming, outgoing)
@@ -298,7 +307,8 @@ async def poll(credential, store, classifier, max_item, max_items, manual_sync):
                 manual_sync.finish_alice(request_id, failed=True)
                 if failures == 1 or failures % 10 == 0:
                     LOG.warning("Alice shopping import failed (%s)", type(error).__name__)
-            await asyncio.to_thread(manual_sync.wait_for_alice, 5 if draining else 60 if failures < 3 else 300)
+            delay = 5 if draining else 10 if failures == 1 else 30 if failures == 2 else 60
+            await asyncio.to_thread(manual_sync.wait_for_alice, delay)
 
 
 def start(credential, store, classifier, max_item, max_items, manual_sync):
