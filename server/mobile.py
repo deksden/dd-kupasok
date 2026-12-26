@@ -126,7 +126,7 @@ class Mobile:
                 return 401, DENIED
 
         if path == "groups":
-            return 200, {"groups": GROUPS, "revision": self.classifier.revision_for(self.classifier.selected_model())}
+            return 200, {"groups": GROUPS, "revision": self.classifier.revision_for(self.classifier.model_chain())}
         payload = read_body()
         if path == "list":
             return 200, self.store.mobile_list(payload, token_hash, now)

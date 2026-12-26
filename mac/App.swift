@@ -161,11 +161,11 @@ final class SyncModel: ObservableObject {
         return try await bridge.issuePairingCode()
     }
 
-    func classificationSettings(model: String?) async throws -> ClassificationSettings {
+    func classificationSettings(selection: ClassificationSettings.Selection?) async throws -> ClassificationSettings {
         let bridge = try self.bridge ?? Bridge(configURL: configURL)
         self.bridge = bridge
-        let settings = try await bridge.classificationSettings(model: model)
-        if model != nil {
+        let settings = try await bridge.classificationSettings(selection: selection)
+        if selection != nil {
             await shopping?.reload()
             syncNow()
         }
@@ -372,7 +372,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     @objc private func syncNow() { model.manualSync() }
     @objc private func openSettings() {
         if settingsWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 330),
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 390),
                                   styleMask: [.titled, .closable], backing: .buffered, defer: false)
             window.title = "Настройки Купаска"
             window.isReleasedWhenClosed = false

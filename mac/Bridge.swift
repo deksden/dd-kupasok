@@ -175,8 +175,8 @@ final class Bridge {
         return wake.sync
     }
 
-    func classificationSettings(model: String?) async throws -> ClassificationSettings {
-        let body = try JSONEncoder().encode(model.map { ["model": $0] } ?? [:])
+    func classificationSettings(selection: ClassificationSettings.Selection?) async throws -> ClassificationSettings {
+        let body = if let selection { try JSONEncoder().encode(selection) } else { Data("{}".utf8) }
         return try await api.post("kupasok/mobile/v1/classification/settings", token: config.token, body: body)
     }
 

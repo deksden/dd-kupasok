@@ -475,6 +475,40 @@ class ShoppingFlow(unittest.TestCase):
             self.assertEqual(self.post(route, {}, BRIDGE)[1]["model"], model)
             self.assertEqual(self.post(route, {"model": None}, BRIDGE)[1]["model"], initial["defaultModel"])
 
+    def test_classification_fallbacks_keep_order_and_change_revision(self):
+        route = "mobile/v1/classification/settings"
+        primary, first, second = "fixture/main", "fixture/first", "fixture/second"
+        catalog = {model: model for model in (primary, first, second)}
+        with patch("classification.Classifier.available_models", return_value=catalog):
+            settings = {"model": primary, "fallbackModels": [second, first]}
+            self.assertEqual(self.post(route, settings, BRIDGE)[1]["fallbackModels"], [second, first])
+            self.assertEqual(self.post(route, dict(settings, fallbackModels=[first, first]), BRIDGE)[0], 400)
+            self.assertEqual(self.post(route, dict(settings, fallbackModels=[primary]), BRIDGE)[0], 400)
+            self.stop()
+            self.start()
+            self.assertEqual(self.post(route, {}, BRIDGE)[1]["fallbackModels"], [second, first])
+            classifier = self.server.mobile.classifier
+            classifier.key = "test"
+            revision = classifier.revision_for(classifier.model_chain())
+            self.assertEqual(self.post(route, {"fallbackModels": [first, second]}, BRIDGE)[0], 200)
+            self.assertNotEqual(classifier.revision_for(classifier.model_chain()), revision)
+            self.assertEqual(self.post(route, {"model": first}, BRIDGE)[1]["fallbackModels"], [second])
+
+    def test_rate_limit_uses_next_model_and_auth_errors_stop_fallback(self):
+        classifier = self.server.mobile.classifier
+        models = ("fixture/main", "fixture/fallback")
+        throttled = HTTPError("", 429, "rate limited", {"Retry-After": "120"}, None)
+        ok = {"answers": {"match": {"choice": "same", "probabilities": {"same": 0.99}}}}
+        with patch.object(classifier, "openrouter", side_effect=[throttled, ok, ok]) as request:
+            self.assertTrue(classifier.same_purchase("яблоко", "яблоки", models))
+            self.assertTrue(classifier.same_purchase("груша", "груши", models))
+        self.assertEqual([call.args[-1] for call in request.call_args_list], [models[0], models[1], models[1]])
+        denied = HTTPError("", 401, "unauthorized", None, None)
+        with patch.object(classifier, "openrouter", side_effect=denied) as request:
+            with self.assertRaises(HTTPError):
+                classifier.same_purchase("банан", "бананы", ("fixture/other", models[1]))
+        self.assertEqual(request.call_count, 1)
+
     def test_classification_catalog_uses_last_successful_fetch(self):
         route = "mobile/v1/classification/settings"
         model = "typesafe/jev-fixture"

@@ -30,7 +30,7 @@ class UnrecognizedList(Exception):
 def find_aliases(classifier, alice, icloud, seen_alice, seen_icloud, outbox, rules=BUILTIN_RULES):
     if not classifier.key:
         return set()
-    model = classifier.selected_model()
+    model = classifier.model_chain()
     local = icloud | outbox
     new_alice = alice.keys() - seen_alice
     new_icloud = (icloud.keys() - seen_icloud) | outbox.keys()

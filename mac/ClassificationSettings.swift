@@ -1,6 +1,11 @@
 import SwiftUI
 
 struct ClassificationSettings: Decodable {
+    struct Selection: Encodable {
+        let model: String
+        let fallbackModels: [String]
+    }
+
     struct Model: Decodable, Identifiable {
         let id: String
         let name: String
@@ -10,6 +15,7 @@ struct ClassificationSettings: Decodable {
     let model: String
     let defaultModel: String
     let models: [Model]
+    let fallbackModels: [String]?
     let catalogUnavailable: Bool
 }
 
@@ -18,6 +24,7 @@ struct ClassificationSettingsView: View {
     @State private var settings: ClassificationSettings?
     @State private var provider = ""
     @State private var model = ""
+    @State private var fallbacks = ["", ""]
     @State private var busy = false
     @State private var error: String?
     @State private var showingRules = false
@@ -71,13 +78,23 @@ struct ClassificationSettingsView: View {
     private func settingsForm(_ settings: ClassificationSettings) -> some View {
         let providers = Set(settings.models.map(\.provider)).sorted()
         let models = settings.models.filter { $0.provider == provider }
+        let selectedBackups = fallbacks.filter { !$0.isEmpty && $0 != model }
         return VStack(alignment: .leading, spacing: 12) {
             Form {
                 Picker("Провайдер модели", selection: $provider) {
                     ForEach(providers, id: \.self) { Text($0).tag($0) }
                 }
-                Picker("Модель", selection: $model) {
+                Picker("Основная модель", selection: $model) {
                     ForEach(models) { Text($0.name).tag($0.id) }
+                }
+                ForEach(fallbacks.indices, id: \.self) { index in
+                    let other = fallbacks[1 - index]
+                    Picker("Резерв \(index + 1)", selection: $fallbacks[index]) {
+                        Text("Нет").tag("")
+                        ForEach(settings.models.filter { $0.id != model && $0.id != other }) {
+                            Text($0.name).tag($0.id)
+                        }
+                    }
                 }
             }
             .disabled(busy)
@@ -87,22 +104,30 @@ struct ClassificationSettingsView: View {
                 }
                 error = nil
             }
+            .onChange(of: model) { _, primary in
+                if let duplicate = fallbacks.firstIndex(of: primary) {
+                    fallbacks[duplicate] = ""
+                }
+            }
             Text(settings.catalogUnavailable
                  ? "Каталог OpenRouter временно недоступен."
-                 : "Сервер использует выбранную модель OpenRouter для всего списка.")
+                 : "Если основная модель недоступна, сервер пробует резервы по порядку.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
             HStack {
-                Button("По умолчанию") { choose(settings.defaultModel, in: settings) }
-                    .disabled(busy || model == settings.defaultModel)
+                Button("По умолчанию") {
+                    choose(settings.defaultModel, in: settings)
+                    fallbacks = ["", ""]
+                }
+                .disabled(busy || (model == settings.defaultModel && selectedBackups.isEmpty))
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
                 Button("Сохранить") {
-                    let selection = model
+                    let selection = ClassificationSettings.Selection(model: model, fallbackModels: selectedBackups)
                     Task { await load(save: selection) }
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(busy || model == settings.model || model.isEmpty)
+                .disabled(busy || model.isEmpty || (model == settings.model && selectedBackups == (settings.fallbackModels ?? [])))
             }
         }
     }
@@ -112,15 +137,16 @@ struct ClassificationSettingsView: View {
         provider = settings.models.first(where: { $0.id == model })?.provider ?? ""
     }
 
-    private func load(save selection: String? = nil) async {
+    private func load(save selection: ClassificationSettings.Selection? = nil) async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
         error = nil
         do {
-            let response = try await sync.classificationSettings(model: selection)
+            let response = try await sync.classificationSettings(selection: selection)
             settings = response
             choose(response.model, in: response)
+            fallbacks = Array(((response.fallbackModels ?? []) + ["", ""]).prefix(2))
         } catch {
             self.error = selection == nil ? "Не удалось загрузить настройки сервера." : "Не удалось сохранить модель."
         }
