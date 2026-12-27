@@ -8,22 +8,46 @@ import sqlite3
 
 
 def initialize(db):
-    db.execute("""
+    db.executescript("""
         CREATE TABLE IF NOT EXISTS preferences (
             intent TEXT NOT NULL,
             retailer TEXT NOT NULL,
             selector TEXT NOT NULL,
             priority INTEGER NOT NULL,
             PRIMARY KEY (intent, retailer, selector)
-        )
+        );
+        CREATE TABLE IF NOT EXISTS family_rules (
+            intent TEXT PRIMARY KEY,
+            rule TEXT NOT NULL
+        );
     """)
 
 
-def eligible(position, offer):
-    return offer["available"] and set(position.get("requires", ())) <= set(offer.get("properties", ()))
+def save_family_rule(db, intent, *, requires=(), alternatives=()):
+    rule = json.dumps({"requires": list(requires), "alternatives": list(alternatives)})
+    with db:
+        db.execute("""
+            INSERT INTO family_rules (intent, rule) VALUES (?, ?)
+            ON CONFLICT(intent) DO UPDATE SET rule=excluded.rule
+        """, (intent, rule))
+
+
+def family_rule(db, intent):
+    row = db.execute("SELECT rule FROM family_rules WHERE intent=?", (intent,)).fetchone()
+    return json.loads(row[0]) if row else {}
+
+
+def eligible(position, offer, rule):
+    properties = set(offer.get("properties", ()))
+    required = set(position.get("requires", ())) | set(rule.get("requires", ()))
+    alternatives = rule.get("alternatives")
+    return (offer["available"] and required <= properties
+            and (not alternatives or not properties.isdisjoint(alternatives)))
 
 
 def ranked(db, retailer, position):
+    rule = family_rule(db, position["intent"])
+    alternatives = rule.get("alternatives", ())
     priorities = dict(
         ((scope, selector), priority)
         for scope, selector, priority in db.execute(
@@ -39,17 +63,20 @@ def ranked(db, retailer, position):
         family_priority = priorities.get(("", offer["product"]))
         if family_priority is not None:
             return 1, -family_priority
-        return 2, 0
+        properties = offer.get("properties", ())
+        return 2, next((i for i, tag in enumerate(alternatives) if tag in properties), 0)
 
-    return sorted((offer for offer in position["offers"] if eligible(position, offer)), key=order)
+    return sorted((offer for offer in position["offers"] if eligible(position, offer, rule)), key=order)
 
 
 def choose(db, catalog, code, scope):
     matches = [(position, offer) for position in catalog["positions"] for offer in position["offers"]
                if offer["code"] == code]
-    if len(matches) != 1 or not eligible(*matches[0]):
+    if len(matches) != 1:
         raise ValueError("Choose an available offer with all required properties.")
     position, offer = matches[0]
+    if not eligible(position, offer, family_rule(db, position["intent"])):
+        raise ValueError("Choose an available offer with all required properties.")
     if scope == "once":
         return offer
     if scope == "retailer":
